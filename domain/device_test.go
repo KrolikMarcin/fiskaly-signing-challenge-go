@@ -31,14 +31,18 @@ func (s fakeSigner) Sign(data []byte) ([]byte, error) {
 	if s.err != nil && *s.err != nil {
 		return nil, *s.err
 	}
+
 	digest := sha256.Sum256(data)
+
 	return digest[:], nil
 }
 
 func newDevice(t *testing.T, signer fakeSigner) domain.Device {
 	t.Helper()
+
 	device, err := domain.NewDevice(deviceID, "ECC", "my device", signer, []byte("pem"))
 	require.NoError(t, err)
+
 	return device
 }
 
@@ -177,6 +181,7 @@ func TestDeviceSign(t *testing.T) {
 		device := newDevice(t, fakeSigner{})
 		first, err := device.Sign("a")
 		require.NoError(t, err)
+
 		original := bytes.Clone(first.Value)
 
 		first.Value[0] ^= 0xff
@@ -190,6 +195,7 @@ func TestDeviceSign(t *testing.T) {
 		device := newDevice(t, fakeSigner{})
 		_, err := device.Sign("a")
 		require.NoError(t, err)
+
 		snapshot := device
 
 		_, err = device.Sign("b")
@@ -232,6 +238,7 @@ func TestParseDeviceID(t *testing.T) {
 			_, err := domain.ParseDeviceID(input)
 
 			require.ErrorIs(t, err, domain.ErrInvalidInput)
+
 			if input != "" {
 				assert.NotContains(t, err.Error(), input)
 			}
@@ -265,6 +272,7 @@ func TestParseIdempotencyKey(t *testing.T) {
 			_, err := domain.ParseIdempotencyKey(input)
 
 			require.ErrorIs(t, err, domain.ErrInvalidInput)
+
 			if input != "" {
 				assert.NotContains(t, err.Error(), input)
 			}

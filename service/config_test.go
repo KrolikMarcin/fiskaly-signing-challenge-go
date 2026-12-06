@@ -17,8 +17,11 @@ func TestConfigDefaults(t *testing.T) {
 		want   service.Config
 	}{
 		{"zero fields take the defaults", service.Config{}, service.DefaultConfig()},
-		{"negative fields take the defaults",
-			service.Config{MaxDataBytes: -1, MaxConcurrentKeyGenerations: -1}, service.DefaultConfig()},
+		{
+			"negative fields take the defaults",
+			service.Config{MaxDataBytes: -1, MaxConcurrentKeyGenerations: -1},
+			service.DefaultConfig(),
+		},
 		{"set fields are kept", set, set},
 	}
 

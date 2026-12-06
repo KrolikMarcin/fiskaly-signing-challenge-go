@@ -1,3 +1,5 @@
+// Package api exposes the signature device use cases as a REST API under
+// /api/v0.
 package api
 
 import (
@@ -34,6 +36,7 @@ func NewServer(config Config, devices DeviceService, logger *slog.Logger) *Serve
 	if logger == nil {
 		logger = slog.Default()
 	}
+
 	return &Server{
 		config:  config.withDefaults(),
 		devices: devices,
@@ -44,10 +47,13 @@ func NewServer(config Config, devices DeviceService, logger *slog.Logger) *Serve
 // Run listens on the server's address and serves until ctx is cancelled; see
 // Serve.
 func (s *Server) Run(ctx context.Context) error {
-	listener, err := net.Listen("tcp", s.config.ListenAddress)
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(ctx, "tcp", s.config.ListenAddress)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", s.config.ListenAddress, err)
 	}
+
 	return s.Serve(ctx, listener)
 }
 
@@ -81,8 +87,10 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	// ctx is already done, so in-flight requests get a fresh timeout.
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.config.ShutdownTimeout)
 	defer cancel()
+
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		return errors.Join(fmt.Errorf("shutdown: %w", err), server.Close())
 	}
+
 	return nil
 }

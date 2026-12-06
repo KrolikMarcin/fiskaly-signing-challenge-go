@@ -14,6 +14,7 @@ func (r *InMemoryDeviceRepository) SignatureLog(id uuid.UUID) []domain.Signature
 	if err != nil {
 		return nil
 	}
+
 	if err := entry.acquire(context.Background()); err != nil {
 		return nil
 	}
@@ -23,5 +24,6 @@ func (r *InMemoryDeviceRepository) SignatureLog(id uuid.UUID) []domain.Signature
 	for _, stored := range entry.signatures {
 		log = append(log, domain.Signature{Value: []byte(stored.signature), SignedData: stored.signedData})
 	}
+
 	return log
 }

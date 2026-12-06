@@ -1,3 +1,5 @@
+// Package domain holds the signature device model, its chaining rule, input
+// validation and the repository interface it is stored behind.
 package domain
 
 import (
@@ -77,12 +79,15 @@ func NewDevice(id uuid.UUID, algorithm Algorithm, label string, signer Signer, p
 	if err := ValidateDeviceID(id); err != nil {
 		return Device{}, err
 	}
+
 	if err := ValidateLabel(label); err != nil {
 		return Device{}, err
 	}
+
 	if signer == nil {
 		return Device{}, errNilSigner
 	}
+
 	return Device{
 		id:           id,
 		algorithm:    algorithm,
@@ -99,9 +104,11 @@ func ParseDeviceID(s string) (uuid.UUID, error) {
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("%w: device id is not a valid UUID", ErrInvalidInput)
 	}
+
 	if err := ValidateDeviceID(id); err != nil {
 		return uuid.Nil, err
 	}
+
 	return id, nil
 }
 
@@ -110,6 +117,7 @@ func ValidateDeviceID(id uuid.UUID) error {
 	if id == uuid.Nil {
 		return errNilDeviceID
 	}
+
 	return nil
 }
 
@@ -118,6 +126,7 @@ func ValidateLabel(label string) error {
 	if len(label) > MaxLabelBytes {
 		return fmt.Errorf("%w: label must not exceed %d bytes", ErrInvalidInput, MaxLabelBytes)
 	}
+
 	return nil
 }
 
@@ -129,9 +138,11 @@ func ParseIdempotencyKey(s string) (uuid.UUID, error) {
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("%w: idempotency key is not a valid UUID", ErrInvalidInput)
 	}
+
 	if key == uuid.Nil {
 		return uuid.Nil, fmt.Errorf("%w: idempotency key must not be the nil UUID", ErrInvalidInput)
 	}
+
 	return key, nil
 }
 
@@ -141,6 +152,7 @@ func parseUUID(s string) (uuid.UUID, error) {
 	if len(s) != 36 {
 		return uuid.Nil, errors.New("not a hyphenated UUID")
 	}
+
 	return uuid.Parse(s)
 }
 
@@ -149,6 +161,7 @@ func ValidateDataToBeSigned(data string) error {
 	if data == "" {
 		return fmt.Errorf("%w: data to be signed must not be empty", ErrInvalidInput)
 	}
+
 	return nil
 }
 
@@ -160,6 +173,7 @@ func (d *Device) Sign(data string) (Signature, error) {
 	if err := ValidateDataToBeSigned(data); err != nil {
 		return Signature{}, err
 	}
+
 	if d.signer == nil {
 		return Signature{}, errNilSigner
 	}
@@ -184,5 +198,6 @@ func (d *Device) lastSignatureBase64() string {
 	if d.signatureCounter == 0 {
 		return base64.StdEncoding.EncodeToString([]byte(d.id.String()))
 	}
+
 	return base64.StdEncoding.EncodeToString([]byte(d.lastSignature))
 }

@@ -1,0 +1,100 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+linters:
+  default: none
+  enable:
+    # correctness
+    - govet
+    - staticcheck
+    - unused
+    - errcheck
+    - errorlint
+    - nilerr
+    - forcetypeassert
+    - copyloopvar
+    - durationcheck
+    - reassign
+    # style
+    - gocritic
+    - revive
+    - wsl_v5
+    - whitespace
+    - godot
+    - misspell
+    - dupword
+    - predeclared
+    - errname
+    # complexity
+    - gocyclo
+    - nestif
+    # performance
+    - perfsprint
+    - unconvert
+    - ineffassign
+    # security and resources
+    - gosec
+    - bodyclose
+    - noctx
+    - containedctx
+    - fatcontext
+    # logging
+    - sloglint
+    # testing
+    - testifylint
+    - thelper
+    - usetesting
+    # modernization and meta
+    - modernize
+    - intrange
+    - usestdlibvars
+    - exhaustive
+    - nolintlint
+
+  exclusions:
+    rules:
+      # Tests talk to a local httptest server; helpers close response bodies.
+      - path: _test\.go
+        linters: [bodyclose, noctx]
+      - path: _test\.go
+        linters: [errcheck]
+        text: "\\.Close` is not checked"
+      - path: _test\.go
+        linters: [gosec]
+        text: "G104"
+
+  settings:
+    misspell:
+      ignore-rules:
+        - algoritm # misspelt JSON field in unknown-field tests
+    testifylint:
+      disable:
+        - require-error # require is for preconditions, assert for checks
+    errcheck:
+      check-type-assertions: true
+    gocyclo:
+      min-complexity: 15
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    wsl_v5:
+      allow-first-in-block: true
+      allow-whole-block: false
+      branch-max-lines: 2
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+        clothe-returns: true

@@ -1,3 +1,5 @@
+// Package persistence provides an in-memory, concurrency-safe device
+// repository.
 package persistence
 
 import (
@@ -60,12 +62,14 @@ func (r *InMemoryDeviceRepository) Create(ctx context.Context, device domain.Dev
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if _, exists := r.devices[device.ID()]; exists {
 		return domain.ErrDeviceExists
 	}
+
 	entry := &deviceEntry{
 		lock:             make(chan struct{}, 1),
 		device:           device,
@@ -73,6 +77,7 @@ func (r *InMemoryDeviceRepository) Create(ctx context.Context, device domain.Dev
 	}
 	entry.publish()
 	r.devices[device.ID()] = entry
+
 	return nil
 }
 
@@ -83,6 +88,7 @@ func (r *InMemoryDeviceRepository) Get(_ context.Context, id uuid.UUID) (domain.
 	if err != nil {
 		return domain.DeviceInfo{}, err
 	}
+
 	return *entry.info.Load(), nil
 }
 
@@ -90,15 +96,18 @@ func (r *InMemoryDeviceRepository) Get(_ context.Context, id uuid.UUID) (domain.
 // signatures, ordered by ID. It does not wait for signing.
 func (r *InMemoryDeviceRepository) List(_ context.Context) ([]domain.DeviceInfo, error) {
 	r.mu.RLock()
+
 	devices := make([]domain.DeviceInfo, 0, len(r.devices))
 	for _, entry := range r.devices {
 		devices = append(devices, *entry.info.Load())
 	}
+
 	r.mu.RUnlock()
 
 	slices.SortFunc(devices, func(a, b domain.DeviceInfo) int {
 		return bytes.Compare(a.ID[:], b.ID[:])
 	})
+
 	return devices, nil
 }
 
@@ -128,18 +137,23 @@ func (r *InMemoryDeviceRepository) Sign(
 			if keyed.requestFingerprint != requestFingerprint {
 				return domain.Signature{}, domain.ErrIdempotencyKeyReused
 			}
+
 			stored := entry.signatures[keyed.counter]
+
 			return domain.Signature{Value: []byte(stored.signature), SignedData: stored.signedData}, nil
 		}
 	}
 
 	working := entry.device
+
 	signature, err := fn(&working)
 	if err != nil {
 		return domain.Signature{}, err
 	}
+
 	entry.device = working
 	entry.publish()
+
 	entry.signatures = append(entry.signatures, storedSignature{
 		signature:  string(signature.Value),
 		signedData: signature.SignedData,
@@ -150,6 +164,7 @@ func (r *InMemoryDeviceRepository) Sign(
 			requestFingerprint: requestFingerprint,
 		}
 	}
+
 	return signature, nil
 }
 
@@ -163,6 +178,7 @@ func (r *InMemoryDeviceRepository) lookup(id uuid.UUID) (*deviceEntry, error) {
 	if !ok {
 		return nil, domain.ErrDeviceNotFound
 	}
+
 	return entry, nil
 }
 
@@ -178,6 +194,7 @@ func (e *deviceEntry) acquire(ctx context.Context) error {
 		e.release()
 		return err
 	}
+
 	return nil
 }
 

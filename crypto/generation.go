@@ -27,9 +27,11 @@ func (g *RSAGenerator) Generate() (*RSAKeyPair, error) {
 	if bits == 0 {
 		bits = DefaultRSAKeyBits
 	}
+
 	if bits < MinRSAKeyBits {
 		return nil, fmt.Errorf("rsa key size %d is below the minimum of %d bits", bits, MinRSAKeyBits)
 	}
+
 	key, err := rsa.GenerateKey(rand.Reader, bits)
 	if err != nil {
 		return nil, err

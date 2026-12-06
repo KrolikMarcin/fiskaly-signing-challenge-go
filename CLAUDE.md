@@ -9,6 +9,8 @@ go run .                 # serves on :8080 (health: GET /api/v0/health)
 go build ./...
 go test -race ./...      # always use -race: concurrency is a core requirement
 go vet ./...
+golangci-lint run ./...  # v2, config in .golangci.yml; must report 0 issues
+golangci-lint run --fix ./... && golangci-lint fmt ./...   # auto-fix (wsl_v5 blank lines, gofumpt, goimports)
 ```
 
 Go 1.22+ (needed for `ServeMux` method and `{id}` patterns), module `github.com/fiskaly/coding-challenges/signing-service-challenge`. Dependencies: `github.com/google/uuid` and, for tests, `github.com/stretchr/testify` (`require` for preconditions, `assert` for checks). No router library.

@@ -27,8 +27,10 @@ func (c Config) withDefaults() Config {
 	if c.MaxDataBytes <= 0 {
 		c.MaxDataBytes = defaults.MaxDataBytes
 	}
+
 	if c.MaxConcurrentKeyGenerations <= 0 {
 		c.MaxConcurrentKeyGenerations = defaults.MaxConcurrentKeyGenerations
 	}
+
 	return c
 }

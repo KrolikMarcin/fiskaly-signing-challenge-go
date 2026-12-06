@@ -37,6 +37,7 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) err
 		// kept from the client.
 		s.logger.InfoContext(r.Context(), "could not read request body",
 			"method", r.Method, "path", r.URL.Path, "error", err)
+
 		return fmt.Errorf("%w: could not read request body", domain.ErrInvalidInput)
 	}
 
@@ -46,17 +47,21 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) err
 	if err := decoder.Decode(dst); err != nil {
 		return fmt.Errorf("%w: %s", domain.ErrInvalidInput, describeDecodeError(err))
 	}
+
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return fmt.Errorf("%w: request body must contain a single JSON object", domain.ErrInvalidInput)
 	}
+
 	return nil
 }
 
 // describeDecodeError turns a JSON decoding error into a message for the
 // client, without Go type names.
 func describeDecodeError(err error) string {
-	var syntaxErr *json.SyntaxError
-	var typeErr *json.UnmarshalTypeError
+	var (
+		syntaxErr *json.SyntaxError
+		typeErr   *json.UnmarshalTypeError
+	)
 
 	switch {
 	case errors.Is(err, io.EOF):

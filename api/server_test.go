@@ -29,7 +29,9 @@ func TestServeFinishesInFlightRequestsOnShutdown(t *testing.T) {
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+
 	address := listener.Addr().String()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -40,14 +42,18 @@ func TestServeFinishesInFlightRequestsOnShutdown(t *testing.T) {
 		status int
 		err    error
 	}
+
 	responses := make(chan result, 1)
+
 	go func() {
 		response, err := http.Get("http://" + address + "/api/v0/devices")
 		if err != nil {
 			responses <- result{err: err}
 			return
 		}
+
 		response.Body.Close()
+
 		responses <- result{status: response.StatusCode}
 	}()
 
@@ -57,6 +63,7 @@ func TestServeFinishesInFlightRequestsOnShutdown(t *testing.T) {
 		close(release)
 		t.Fatal("the request never reached the handler")
 	}
+
 	cancel()
 
 	// Once new connections are refused, shutdown is under way while the
@@ -66,7 +73,9 @@ func TestServeFinishesInFlightRequestsOnShutdown(t *testing.T) {
 		if err != nil {
 			return true
 		}
+
 		conn.Close()
+
 		return false
 	}, 5*time.Second, 10*time.Millisecond)
 	close(release)
@@ -83,7 +92,9 @@ func TestServeFinishesInFlightRequestsOnShutdown(t *testing.T) {
 func TestServeClosesConnectionsAfterShutdownTimeout(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
+
 	t.Cleanup(func() { close(release) })
+
 	config := api.DefaultConfig()
 	config.ShutdownTimeout = 50 * time.Millisecond
 	devices := &stubDevices{listEntered: entered, listRelease: release}
@@ -91,6 +102,7 @@ func TestServeClosesConnectionsAfterShutdownTimeout(t *testing.T) {
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -98,11 +110,13 @@ func TestServeClosesConnectionsAfterShutdownTimeout(t *testing.T) {
 	go func() { served <- server.Serve(ctx, listener) }()
 
 	requestErr := make(chan error, 1)
+
 	go func() {
 		response, err := http.Get("http://" + listener.Addr().String() + "/api/v0/devices")
 		if err == nil {
 			response.Body.Close()
 		}
+
 		requestErr <- err
 	}()
 
@@ -135,11 +149,14 @@ func (*panickingDevices) ListDevices(context.Context) ([]domain.DeviceInfo, erro
 // log, which reports recovered handler panics, goes to the server's logger.
 func TestServeLogsHandlerPanicsThroughLogger(t *testing.T) {
 	var logs syncBuffer
+
 	server := api.NewServer(api.DefaultConfig(), &panickingDevices{}, slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+
 	ctx, cancel := context.WithCancel(context.Background())
+
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(ctx, listener) }()
 
@@ -147,6 +164,7 @@ func TestServeLogsHandlerPanicsThroughLogger(t *testing.T) {
 	if err == nil {
 		response.Body.Close()
 	}
+
 	cancel()
 	require.NoError(t, receive(t, served))
 
@@ -158,9 +176,11 @@ func TestResponsesAreCompactJSON(t *testing.T) {
 
 	response, err := http.Get(server.URL + "/api/v0/health")
 	require.NoError(t, err)
+
 	defer response.Body.Close()
+
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 
-	assert.Equal(t, `{"data":{"status":"pass","version":"v0"}}`, string(body))
+	assert.Equal(t, `{"data":{"status":"pass","version":"v0"}}`, string(body)) //nolint:testifylint // checks the exact compact encoding
 }

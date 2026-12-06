@@ -24,10 +24,12 @@ func (f RSAKeyFactory) Generate() (RSASigner, []byte, error) {
 	if err != nil {
 		return RSASigner{}, nil, fmt.Errorf("generate rsa key: %w", err)
 	}
+
 	publicKeyPEM, err := encodePublicKeyPEM(keyPair.Public)
 	if err != nil {
 		return RSASigner{}, nil, err
 	}
+
 	return NewRSASigner(keyPair.Private), publicKeyPEM, nil
 }
 
@@ -41,10 +43,12 @@ func (ECCKeyFactory) Generate() (ECDSASigner, []byte, error) {
 	if err != nil {
 		return ECDSASigner{}, nil, fmt.Errorf("generate ecc key: %w", err)
 	}
+
 	publicKeyPEM, err := encodePublicKeyPEM(keyPair.Public)
 	if err != nil {
 		return ECDSASigner{}, nil, err
 	}
+
 	return NewECDSASigner(keyPair.Private), publicKeyPEM, nil
 }
 
@@ -55,6 +59,7 @@ func encodePublicKeyPEM(publicKey any) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal public key: %w", err)
 	}
+
 	return pem.EncodeToMemory(&pem.Block{Type: publicKeyPEMType, Bytes: der}), nil
 }
 
@@ -64,9 +69,11 @@ func ParsePublicKeyPEM(publicKeyPEM []byte) (any, error) {
 	if block == nil || block.Type != publicKeyPEMType {
 		return nil, errors.New("invalid public key PEM")
 	}
+
 	publicKey, err := x509.ParsePKIXPublicKey(block.Bytes)
 	if err != nil {
 		return nil, fmt.Errorf("parse public key: %w", err)
 	}
+
 	return publicKey, nil
 }

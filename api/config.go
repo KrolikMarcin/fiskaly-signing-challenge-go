@@ -46,6 +46,7 @@ func (c Config) withDefaults() Config {
 	if c.ListenAddress == "" {
 		c.ListenAddress = defaults.ListenAddress
 	}
+
 	c.ReadHeaderTimeout = positiveOr(c.ReadHeaderTimeout, defaults.ReadHeaderTimeout)
 	c.ReadTimeout = positiveOr(c.ReadTimeout, defaults.ReadTimeout)
 	c.WriteTimeout = positiveOr(c.WriteTimeout, defaults.WriteTimeout)
@@ -53,6 +54,7 @@ func (c Config) withDefaults() Config {
 	c.RequestTimeout = positiveOr(c.RequestTimeout, defaults.RequestTimeout)
 	c.ShutdownTimeout = positiveOr(c.ShutdownTimeout, defaults.ShutdownTimeout)
 	c.MaxRequestBodyBytes = positiveOr(c.MaxRequestBodyBytes, defaults.MaxRequestBodyBytes)
+
 	return c
 }
 
@@ -61,5 +63,6 @@ func positiveOr[T time.Duration | int64](value, fallback T) T {
 	if value > 0 {
 		return value
 	}
+
 	return fallback
 }

@@ -53,6 +53,7 @@ func newStubService(signer domain.Signer) (*service.Devices, *atomic.Int32) {
 		map[domain.Algorithm]service.KeyFactory{"STUB": stubFactory(signer, calls)},
 		service.DefaultConfig(),
 	)
+
 	return svc, calls
 }
 
@@ -111,20 +112,25 @@ func TestCreateDevice(t *testing.T) {
 
 	t.Run("gives concurrent creates of the same device one key pair", func(t *testing.T) {
 		const requests = 8
+
 		svc := newService()
 		id := uuid.New()
 
 		results := make([]domain.DeviceInfo, requests)
+
 		var wg sync.WaitGroup
-		for i := 0; i < requests; i++ {
+		for i := range requests {
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
+
 				device, err := svc.CreateDevice(ctx, id, "ECC", "till")
 				assert.NoError(t, err)
+
 				results[i] = device
 			}(i)
 		}
+
 		wg.Wait()
 
 		for _, result := range results {
@@ -147,6 +153,7 @@ func TestCreateDevice(t *testing.T) {
 
 		assert.ErrorIs(t, err, domain.ErrInvalidInput)
 		assert.Zero(t, calls.Load())
+
 		devices, err := svc.ListDevices(ctx)
 		require.NoError(t, err)
 		assert.Empty(t, devices)
@@ -159,6 +166,7 @@ func TestCreateDevice(t *testing.T) {
 			svc, calls := newStubService(failingSigner{})
 			cancelled, cancel := context.WithCancel(ctx)
 			cancel()
+
 			id := uuid.New()
 
 			_, err := svc.CreateDevice(cancelled, id, "STUB", "")
@@ -166,6 +174,7 @@ func TestCreateDevice(t *testing.T) {
 			require.ErrorIs(t, err, context.Canceled)
 			require.Contains(t, err.Error(), id.String(), "names the device")
 			require.Zero(t, calls.Load())
+
 			_, err = svc.GetDevice(ctx, id)
 			require.ErrorIs(t, err, domain.ErrDeviceNotFound)
 		}
@@ -173,10 +182,12 @@ func TestCreateDevice(t *testing.T) {
 
 	t.Run("frees the key generation slot when the factory fails", func(t *testing.T) {
 		var failed atomic.Bool
+
 		factory := func() (domain.Signer, []byte, error) {
 			if failed.CompareAndSwap(false, true) {
 				return nil, nil, errors.New("entropy unavailable")
 			}
+
 			return failingSigner{}, []byte("pem"), nil
 		}
 		svc := service.New(
@@ -190,6 +201,7 @@ func TestCreateDevice(t *testing.T) {
 
 		withDeadline, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
+
 		_, err = svc.CreateDevice(withDeadline, uuid.New(), "STUB", "")
 		assert.NoError(t, err)
 	})
@@ -221,7 +233,9 @@ func TestCreateDevice(t *testing.T) {
 func blockingFactory(entered chan<- struct{}, release <-chan struct{}) service.KeyFactory {
 	return func() (domain.Signer, []byte, error) {
 		entered <- struct{}{}
+
 		<-release
+
 		return failingSigner{}, []byte("pem"), nil
 	}
 }
@@ -236,16 +250,20 @@ func TestCreateDeviceLimitsConcurrentKeyGeneration(t *testing.T) {
 	)
 
 	first := make(chan error, 1)
+
 	go func() {
 		_, err := svc.CreateDevice(context.Background(), uuid.New(), "STUB", "")
 		first <- err
 	}()
+
 	receive(t, entered) // the only slot is taken
 
 	second := make(chan error, 1)
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
+
 		_, err := svc.CreateDevice(ctx, uuid.New(), "STUB", "")
 		second <- err
 	}()
@@ -271,18 +289,22 @@ func TestCreateDeviceRejectsADifferentDeviceThatWonTheRace(t *testing.T) {
 	id := uuid.New()
 
 	results := make(chan error, 2)
+
 	for _, label := range []string{"till 1", "till 2"} {
 		go func() {
 			_, err := svc.CreateDevice(context.Background(), id, "STUB", label)
 			results <- err
 		}()
 	}
+
 	receive(t, entered)
 	receive(t, entered)
 	close(release)
 
 	errs := []error{receive(t, results), receive(t, results)}
+
 	var succeeded, rejected int
+
 	for _, err := range errs {
 		switch {
 		case err == nil:
@@ -291,6 +313,7 @@ func TestCreateDeviceRejectsADifferentDeviceThatWonTheRace(t *testing.T) {
 			rejected++
 		}
 	}
+
 	assert.Equal(t, 1, succeeded, errs)
 	assert.Equal(t, 1, rejected, errs)
 }
@@ -299,12 +322,15 @@ func TestCreateDeviceRejectsADifferentDeviceThatWonTheRace(t *testing.T) {
 // within two seconds.
 func receive[T any](t *testing.T, ch <-chan T) T {
 	t.Helper()
+
 	select {
 	case v := <-ch:
 		return v
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for a value")
+
 		var zero T
+
 		return zero
 	}
 }
@@ -321,15 +347,18 @@ func TestCreateDeviceStoresAKeyGeneratedForACancelledRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	created := make(chan error, 1)
+
 	go func() {
 		_, err := svc.CreateDevice(ctx, id, "STUB", "")
 		created <- err
 	}()
+
 	receive(t, entered) // the key is being generated
 	cancel()
 	close(release)
 
 	require.NoError(t, receive(t, created))
+
 	retried, err := svc.CreateDevice(context.Background(), id, "STUB", "")
 	require.NoError(t, err)
 	assert.Equal(t, id, retried.ID)
@@ -343,10 +372,11 @@ func TestGetAndListDevices(t *testing.T) {
 	_, err := svc.GetDevice(ctx, uuid.New())
 	assert.ErrorIs(t, err, domain.ErrDeviceNotFound)
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		_, err := svc.CreateDevice(ctx, uuid.New(), "ECC", "")
 		require.NoError(t, err)
 	}
+
 	devices, err := svc.ListDevices(ctx)
 	require.NoError(t, err)
 	assert.Len(t, devices, 3)
@@ -421,26 +451,32 @@ func TestSignTransactionConcurrently(t *testing.T) {
 	for _, algorithm := range []domain.Algorithm{"RSA", "ECC"} {
 		t.Run(string(algorithm), func(t *testing.T) {
 			t.Parallel()
+
 			ctx := context.Background()
 			svc := newService()
 			device, err := svc.CreateDevice(ctx, uuid.New(), algorithm, "")
 			require.NoError(t, err)
 
 			results := make([]domain.Signature, signatures)
+
 			var wg sync.WaitGroup
-			for i := 0; i < signatures; i++ {
+			for i := range signatures {
 				wg.Add(1)
 				go func(i int) {
 					defer wg.Done()
+
 					signature, err := svc.SignTransaction(ctx, device.ID, fmt.Sprintf("tx-%d", i), uuid.Nil)
 					assert.NoError(t, err)
+
 					results[i] = signature
 				}(i)
 			}
+
 			wg.Wait()
 
 			// request is the index of the caller that got each counter.
 			request := make(map[uint64]int, signatures)
+
 			for i, result := range results {
 				counter := counterOf(t, result.SignedData)
 				_, duplicate := request[counter]
@@ -449,9 +485,11 @@ func TestSignTransactionConcurrently(t *testing.T) {
 			}
 
 			previous := base64.StdEncoding.EncodeToString([]byte(device.ID.String()))
-			for counter := uint64(0); counter < signatures; counter++ {
+
+			for counter := range uint64(signatures) {
 				i, ok := request[counter]
 				require.True(t, ok, "gap: counter %d missing", counter)
+
 				result := results[i]
 				assert.Equal(t, fmt.Sprintf("%d_tx-%d_%s", counter, i, previous), result.SignedData,
 					"counter %d: wrong data or chain", counter)
@@ -469,10 +507,13 @@ func TestSignTransactionConcurrently(t *testing.T) {
 
 func counterOf(t *testing.T, signedData string) uint64 {
 	t.Helper()
+
 	prefix, _, found := strings.Cut(signedData, "_")
 	require.True(t, found, "malformed signed data %q", signedData)
+
 	counter, err := strconv.ParseUint(prefix, 10, 64)
 	require.NoError(t, err, "malformed signed data %q", signedData)
+
 	return counter
 }
 
@@ -495,6 +536,7 @@ func TestSignTransactionWithIdempotencyKey(t *testing.T) {
 
 		assert.Equal(t, first, retry)
 		assert.Equal(t, "1_b_"+base64.StdEncoding.EncodeToString(first.Value), next.SignedData)
+
 		stored, err := svc.GetDevice(ctx, device.ID)
 		require.NoError(t, err)
 		assert.Equal(t, uint64(2), stored.SignatureCounter)

@@ -1,3 +1,4 @@
+// The signing service serves the signature device REST API on :8080.
 package main
 
 import (
@@ -14,12 +15,21 @@ import (
 	"github.com/fiskaly/coding-challenges/signing-service-challenge/service"
 )
 
-// main wires the key factories, repository, service and HTTP server, and
-// serves until SIGINT or SIGTERM; a second signal exits at once.
 func main() {
 	config := defaultConfig()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: config.LogLevel}))
 
+	if err := run(config, logger); err != nil {
+		logger.Error("server stopped with error", "error", err)
+		os.Exit(1)
+	}
+
+	logger.Info("server stopped")
+}
+
+// run wires the key factories, repository, service and HTTP server, and
+// serves until SIGINT or SIGTERM; a second signal exits at once.
+func run(config config, logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// After the first signal, restore default handling: a second signal stops
@@ -35,9 +45,5 @@ func main() {
 
 	server := api.NewServer(config.Server, devices, logger)
 
-	if err := server.Run(ctx); err != nil {
-		logger.Error("server stopped with error", "error", err)
-		os.Exit(1)
-	}
-	logger.Info("server stopped")
+	return server.Run(ctx)
 }

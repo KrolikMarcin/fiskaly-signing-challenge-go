@@ -1,3 +1,5 @@
+// Package crypto provides the RSA and ECDSA signers, their key factories
+// and signature verification.
 package crypto
 
 import (
@@ -25,10 +27,12 @@ func NewRSASigner(key *rsa.PrivateKey) RSASigner {
 // Sign signs the SHA-256 digest of data.
 func (s RSASigner) Sign(data []byte) ([]byte, error) {
 	digest := sha256.Sum256(data)
+
 	signature, err := rsa.SignPKCS1v15(rand.Reader, s.key, stdcrypto.SHA256, digest[:])
 	if err != nil {
 		return nil, fmt.Errorf("rsa sign: %w", err)
 	}
+
 	return signature, nil
 }
 
@@ -46,10 +50,12 @@ func NewECDSASigner(key *ecdsa.PrivateKey) ECDSASigner {
 // Sign signs the SHA-384 digest of data.
 func (s ECDSASigner) Sign(data []byte) ([]byte, error) {
 	digest := sha512.Sum384(data)
+
 	signature, err := ecdsa.SignASN1(rand.Reader, s.key, digest[:])
 	if err != nil {
 		return nil, fmt.Errorf("ecdsa sign: %w", err)
 	}
+
 	return signature, nil
 }
 
@@ -70,12 +76,14 @@ func Verify(publicKeyPEM, data, signature []byte) error {
 		if err := rsa.VerifyPKCS1v15(key, stdcrypto.SHA256, digest[:], signature); err != nil {
 			return ErrInvalidSignature
 		}
+
 		return nil
 	case *ecdsa.PublicKey:
 		digest := sha512.Sum384(data)
 		if !ecdsa.VerifyASN1(key, digest[:], signature) {
 			return ErrInvalidSignature
 		}
+
 		return nil
 	default:
 		return fmt.Errorf("unsupported public key type %T", publicKey)

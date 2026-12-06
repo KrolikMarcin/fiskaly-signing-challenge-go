@@ -32,8 +32,10 @@ func (s *stubDevices) GetDevice(context.Context, uuid.UUID) (domain.DeviceInfo, 
 func (s *stubDevices) ListDevices(context.Context) ([]domain.DeviceInfo, error) {
 	if s.listEntered != nil {
 		s.listEntered <- struct{}{}
+
 		<-s.listRelease
 	}
+
 	return nil, s.err
 }
 
@@ -45,12 +47,15 @@ func (s *stubDevices) SignTransaction(context.Context, uuid.UUID, string, uuid.U
 // within five seconds.
 func receive[T any](t *testing.T, ch <-chan T) T {
 	t.Helper()
+
 	select {
 	case v := <-ch:
 		return v
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for a value")
+
 		var zero T
+
 		return zero
 	}
 }
@@ -65,11 +70,13 @@ type syncBuffer struct {
 func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
 	return b.buf.Write(p)
 }
 
 func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
 	return b.buf.String()
 }

@@ -73,6 +73,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	for _, device := range devices {
 		response = append(response, toDeviceResponse(device))
 	}
+
 	writeAPIResponse(w, http.StatusOK, response)
 }
 
@@ -89,6 +90,7 @@ func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err)
 		return
 	}
+
 	writeAPIResponse(w, http.StatusOK, toDeviceResponse(device))
 }
 
@@ -103,6 +105,7 @@ func (s *Server) signTransaction(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err)
 		return
 	}
+
 	idempotencyKey, err := parseIdempotencyKey(r)
 	if err != nil {
 		s.writeError(w, r, err)
@@ -134,6 +137,7 @@ func parseIdempotencyKey(r *http.Request) (uuid.UUID, error) {
 	if header == "" {
 		return uuid.Nil, nil
 	}
+
 	return domain.ParseIdempotencyKey(header)
 }
 

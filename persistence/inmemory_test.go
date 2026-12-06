@@ -37,8 +37,10 @@ func (stubSigner) Sign(data []byte) ([]byte, error) {
 
 func newDevice(t *testing.T, id uuid.UUID, label string) domain.Device {
 	t.Helper()
+
 	device, err := domain.NewDevice(id, "STUB", label, stubSigner{}, []byte("pem"))
 	require.NoError(t, err)
+
 	return device
 }
 
@@ -60,21 +62,26 @@ func signTx(device *domain.Device) (domain.Signature, error) {
 // release waits for the Sign to finish and checks its error.
 func holdDevice(t *testing.T, repo *persistence.InMemoryDeviceRepository, id uuid.UUID) (release func()) {
 	t.Helper()
+
 	entered := make(chan struct{})
 	unblock := make(chan struct{})
 	done := make(chan error, 1)
+
 	go func() {
 		_, err := repo.Sign(context.Background(), id, uuid.Nil, "", func(device *domain.Device) (domain.Signature, error) {
 			signature, err := signTx(device)
 			if err != nil {
 				return domain.Signature{}, err
 			}
+
 			close(entered)
 			<-unblock
+
 			return signature, nil
 		})
 		done <- err
 	}()
+
 	select {
 	case <-entered:
 	case err := <-done:
@@ -82,6 +89,7 @@ func holdDevice(t *testing.T, repo *persistence.InMemoryDeviceRepository, id uui
 	}
 
 	var once sync.Once
+
 	release = func() {
 		once.Do(func() {
 			close(unblock)
@@ -89,15 +97,18 @@ func holdDevice(t *testing.T, repo *persistence.InMemoryDeviceRepository, id uui
 		})
 	}
 	t.Cleanup(release)
+
 	return release
 }
 
 func newRepoWith(t *testing.T, devices ...domain.Device) *persistence.InMemoryDeviceRepository {
 	t.Helper()
+
 	repo := persistence.NewInMemoryDeviceRepository()
 	for _, device := range devices {
 		require.NoError(t, repo.Create(context.Background(), device))
 	}
+
 	return repo
 }
 
@@ -182,13 +193,16 @@ func TestReadsDoNotWaitForSigning(t *testing.T) {
 	release := holdDevice(t, repo, idA) // signs, but has not committed
 
 	read := make(chan []domain.DeviceInfo, 1)
+
 	go func() {
 		device, err := repo.Get(ctx, idA)
 		assert.NoError(t, err)
 		devices, err := repo.List(ctx)
 		assert.NoError(t, err)
+
 		read <- append(devices, device)
 	}()
+
 	select {
 	case devices := <-read:
 		require.Len(t, devices, 2)
@@ -199,6 +213,7 @@ func TestReadsDoNotWaitForSigning(t *testing.T) {
 	}
 
 	release()
+
 	device, err := repo.Get(ctx, idA)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), device.SignatureCounter, "the commit is visible")
@@ -208,6 +223,7 @@ func TestSign(t *testing.T) {
 	t.Run("stores the device and appends the signature to the log", func(t *testing.T) {
 		ctx := context.Background()
 		repo := newRepoWith(t, newDevice(t, idA, ""))
+
 		var runs int
 
 		first, err := repo.Sign(ctx, idA, uuid.Nil, "", signWith("a", &runs))
@@ -217,6 +233,7 @@ func TestSign(t *testing.T) {
 
 		// The second signature chains to the stored first one.
 		assert.Equal(t, "1_b_"+base64.StdEncoding.EncodeToString(first.Value), second.SignedData)
+
 		device, err := repo.Get(ctx, idA)
 		require.NoError(t, err)
 		assert.Equal(t, uint64(2), device.SignatureCounter)
@@ -232,6 +249,7 @@ func TestSign(t *testing.T) {
 			if _, err := signTx(device); err != nil {
 				return domain.Signature{}, err
 			}
+
 			return domain.Signature{}, fnErr
 		})
 		require.ErrorIs(t, err, fnErr)
@@ -243,6 +261,7 @@ func TestSign(t *testing.T) {
 
 		// The key was not stored, so a retry signs.
 		var runs int
+
 		retry, err := repo.Sign(ctx, idA, key1, "fp", signWith("tx", &runs))
 		require.NoError(t, err)
 		assert.Equal(t, 1, runs)
@@ -253,13 +272,16 @@ func TestSign(t *testing.T) {
 		repo := newRepoWith(t, newDevice(t, idA, ""))
 		release := holdDevice(t, repo, idA)
 		ctx, cancel := context.WithCancel(context.Background())
+
 		var runs int
 
 		waiting := make(chan error, 1)
+
 		go func() {
 			_, err := repo.Sign(ctx, idA, uuid.Nil, "", signWith("tx", &runs))
 			waiting <- err
 		}()
+
 		time.Sleep(50 * time.Millisecond) // let the waiter block on the device lock
 		cancel()
 
@@ -270,6 +292,7 @@ func TestSign(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("Sign kept waiting for the device after its context was cancelled")
 		}
+
 		release()
 		assert.Zero(t, runs, "fn ran for a cancelled request")
 		assert.Len(t, repo.SignatureLog(idA), 1, "only the held signature is stored")
@@ -282,6 +305,7 @@ func TestSign(t *testing.T) {
 			repo := newRepoWith(t, newDevice(t, idA, ""))
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
+
 			var runs int
 
 			_, err := repo.Sign(ctx, idA, uuid.Nil, "", signWith("tx", &runs))
@@ -294,15 +318,18 @@ func TestSign(t *testing.T) {
 
 	t.Run("serializes concurrent signing with the same device", func(t *testing.T) {
 		const signatures = 500
+
 		ctx := context.Background()
 		repo := newRepoWith(t, newDevice(t, idA, ""), newDevice(t, idB, ""))
 
 		var wg sync.WaitGroup
-		for i := 0; i < signatures; i++ {
+
+		for range signatures {
 			for _, id := range []uuid.UUID{idA, idB} {
 				wg.Add(1)
 				go func(id uuid.UUID) {
 					defer wg.Done()
+
 					_, err := repo.Sign(ctx, id, uuid.Nil, "", signTx)
 					assert.NoError(t, err)
 				}(id)
@@ -311,10 +338,12 @@ func TestSign(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+
 				_, err := repo.List(ctx)
 				assert.NoError(t, err)
 			}()
 		}
+
 		wg.Wait()
 
 		for _, id := range []uuid.UUID{idA, idB} {
@@ -326,6 +355,7 @@ func TestSign(t *testing.T) {
 			// to the one before.
 			log := repo.SignatureLog(id)
 			require.Len(t, log, signatures, id)
+
 			previous := base64.StdEncoding.EncodeToString([]byte(id.String()))
 			for i, entry := range log {
 				require.Equal(t, fmt.Sprintf("%d_tx_%s", i, previous), entry.SignedData, "%s entry %d", id, i)
@@ -339,10 +369,12 @@ func TestSignWithIdempotencyKey(t *testing.T) {
 	t.Run("returns the stored signature for a repeated key", func(t *testing.T) {
 		ctx := context.Background()
 		repo := newRepoWith(t, newDevice(t, idA, ""))
+
 		var runs int
 
 		first, err := repo.Sign(ctx, idA, key1, "fp-a", signWith("a", &runs))
 		require.NoError(t, err)
+
 		first.Value[0] ^= 0xff // a caller changing its result must not change the log
 		replay, err := repo.Sign(ctx, idA, key1, "fp-a", signWith("a", &runs))
 		require.NoError(t, err)
@@ -356,6 +388,7 @@ func TestSignWithIdempotencyKey(t *testing.T) {
 	t.Run("replays a key after other signatures", func(t *testing.T) {
 		ctx := context.Background()
 		repo := newRepoWith(t, newDevice(t, idA, ""))
+
 		var runs int
 
 		first, err := repo.Sign(ctx, idA, key1, "fp-a", signWith("a", &runs))
@@ -374,6 +407,7 @@ func TestSignWithIdempotencyKey(t *testing.T) {
 	t.Run("signs again for a different key or no key", func(t *testing.T) {
 		ctx := context.Background()
 		repo := newRepoWith(t, newDevice(t, idA, ""))
+
 		var runs int
 
 		for _, key := range []uuid.UUID{key1, key2, uuid.Nil, uuid.Nil} {
@@ -388,6 +422,7 @@ func TestSignWithIdempotencyKey(t *testing.T) {
 	t.Run("scopes keys to the device", func(t *testing.T) {
 		ctx := context.Background()
 		repo := newRepoWith(t, newDevice(t, idA, ""), newDevice(t, idB, ""))
+
 		var runs int
 
 		_, err := repo.Sign(ctx, idA, key1, "fp-a", signWith("a", &runs))
@@ -401,6 +436,7 @@ func TestSignWithIdempotencyKey(t *testing.T) {
 	t.Run("rejects a repeated key with a different fingerprint", func(t *testing.T) {
 		ctx := context.Background()
 		repo := newRepoWith(t, newDevice(t, idA, ""))
+
 		var runs int
 
 		_, err := repo.Sign(ctx, idA, key1, "fp-a", signWith("a", &runs))
@@ -414,27 +450,35 @@ func TestSignWithIdempotencyKey(t *testing.T) {
 
 	t.Run("signs once for concurrent requests with the same key", func(t *testing.T) {
 		const requests = 100
+
 		ctx := context.Background()
 		repo := newRepoWith(t, newDevice(t, idA, ""))
+
 		var runs int // only written under the device lock
 
 		results := make([]domain.Signature, requests)
+
 		var wg sync.WaitGroup
-		for i := 0; i < requests; i++ {
+		for i := range requests {
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
+
 				signature, err := repo.Sign(ctx, idA, key1, "fp-a", signWith("a", &runs))
 				assert.NoError(t, err)
+
 				results[i] = signature
 			}(i)
 		}
+
 		wg.Wait()
 
 		assert.Equal(t, 1, runs)
+
 		for _, result := range results {
 			assert.Equal(t, results[0], result)
 		}
+
 		assert.Len(t, repo.SignatureLog(idA), 1)
 	})
 }

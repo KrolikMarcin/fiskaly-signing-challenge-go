@@ -63,12 +63,14 @@ func TestSignaturesFollowTheDocumentedScheme(t *testing.T) {
 
 	t.Run("RSA uses PKCS#1 v1.5 with SHA-256", func(t *testing.T) {
 		t.Parallel()
+
 		signer, publicKeyPEM, err := crypto.RSAKeyFactory{Bits: 1024}.Generate()
 		require.NoError(t, err)
 		signature, err := signer.Sign(data)
 		require.NoError(t, err)
 		publicKey, err := crypto.ParsePublicKeyPEM(publicKeyPEM)
 		require.NoError(t, err)
+
 		rsaKey, ok := publicKey.(*rsa.PublicKey)
 		require.True(t, ok, "got %T", publicKey)
 
@@ -78,16 +80,19 @@ func TestSignaturesFollowTheDocumentedScheme(t *testing.T) {
 
 	t.Run("ECC uses P-384 with SHA-384 and ASN.1 signatures", func(t *testing.T) {
 		t.Parallel()
+
 		signer, publicKeyPEM, err := crypto.ECCKeyFactory{}.Generate()
 		require.NoError(t, err)
 		signature, err := signer.Sign(data)
 		require.NoError(t, err)
 		publicKey, err := crypto.ParsePublicKeyPEM(publicKeyPEM)
 		require.NoError(t, err)
+
 		ecdsaKey, ok := publicKey.(*ecdsa.PublicKey)
 		require.True(t, ok, "got %T", publicKey)
 
 		assert.Equal(t, elliptic.P384(), ecdsaKey.Curve)
+
 		digest := sha512.Sum384(data)
 		assert.True(t, ecdsa.VerifyASN1(ecdsaKey, digest[:], signature))
 	})
@@ -134,6 +139,7 @@ func TestVerifyRejectsAnUnsupportedKeyType(t *testing.T) {
 	require.NoError(t, err)
 	der, err := x509.MarshalPKIXPublicKey(publicKey)
 	require.NoError(t, err)
+
 	publicKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
 
 	err = crypto.Verify(publicKeyPEM, []byte("data"), []byte("signature"))

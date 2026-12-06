@@ -39,12 +39,16 @@ type Devices struct {
 // New creates a Devices service that supports the algorithms in keyFactories.
 func New(repo domain.DeviceRepository, keyFactories map[domain.Algorithm]KeyFactory, config Config) *Devices {
 	factories := maps.Clone(keyFactories)
+
 	names := make([]string, 0, len(factories))
 	for algorithm := range factories {
 		names = append(names, string(algorithm))
 	}
+
 	slices.Sort(names)
+
 	config = config.withDefaults()
+
 	return &Devices{
 		repo:          repo,
 		keyFactories:  factories,
@@ -65,9 +69,11 @@ func (s *Devices) CreateDevice(ctx context.Context, id uuid.UUID, algorithm doma
 	if err := domain.ValidateDeviceID(id); err != nil {
 		return domain.DeviceInfo{}, err
 	}
+
 	if err := domain.ValidateLabel(label); err != nil {
 		return domain.DeviceInfo{}, err
 	}
+
 	factory, ok := s.keyFactories[algorithm]
 	if !ok {
 		return domain.DeviceInfo{}, fmt.Errorf("%w: supported algorithms are %s", domain.ErrUnsupportedAlgorithm, s.supported)
@@ -100,11 +106,14 @@ func (s *Devices) CreateDevice(ctx context.Context, id uuid.UUID, algorithm doma
 		if err != nil {
 			return domain.DeviceInfo{}, fmt.Errorf("get device %s: %w", id, err)
 		}
+
 		return sameDevice(existing, algorithm, label)
 	}
+
 	if err != nil {
 		return domain.DeviceInfo{}, fmt.Errorf("create device %s: %w", id, err)
 	}
+
 	return device.Info(), nil
 }
 
@@ -114,6 +123,7 @@ func sameDevice(existing domain.DeviceInfo, algorithm domain.Algorithm, label st
 	if existing.Algorithm != algorithm || existing.Label != label {
 		return domain.DeviceInfo{}, domain.ErrDeviceExists
 	}
+
 	return existing, nil
 }
 
@@ -125,16 +135,19 @@ func (s *Devices) generateKey(ctx context.Context, factory KeyFactory) (domain.S
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
 	}
+
 	defer func() { <-s.keyGeneration }()
 
 	// select picks at random when both cases are ready.
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
+
 	signer, publicKeyPEM, err := factory()
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate key pair: %w", err)
 	}
+
 	return signer, publicKeyPEM, nil
 }
 
@@ -144,6 +157,7 @@ func (s *Devices) GetDevice(ctx context.Context, id uuid.UUID) (domain.DeviceInf
 	if err != nil {
 		return domain.DeviceInfo{}, fmt.Errorf("get device %s: %w", id, err)
 	}
+
 	return device, nil
 }
 
@@ -153,6 +167,7 @@ func (s *Devices) ListDevices(ctx context.Context) ([]domain.DeviceInfo, error) 
 	if err != nil {
 		return nil, fmt.Errorf("list devices: %w", err)
 	}
+
 	return devices, nil
 }
 
@@ -164,6 +179,7 @@ func (s *Devices) SignTransaction(ctx context.Context, deviceID uuid.UUID, data 
 	if err := domain.ValidateDataToBeSigned(data); err != nil {
 		return domain.Signature{}, err
 	}
+
 	if len(data) > s.config.MaxDataBytes {
 		return domain.Signature{}, fmt.Errorf("%w: data to be signed must not exceed %d bytes",
 			domain.ErrInvalidInput, s.config.MaxDataBytes)
@@ -181,6 +197,7 @@ func (s *Devices) SignTransaction(ctx context.Context, deviceID uuid.UUID, data 
 	if err != nil {
 		return domain.Signature{}, fmt.Errorf("sign transaction with device %s: %w", deviceID, err)
 	}
+
 	return signature, nil
 }
 
