@@ -1,0 +1,406 @@
+package service_test
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/fiskaly/coding-challenges/signing-service-challenge/crypto"
+	"github.com/fiskaly/coding-challenges/signing-service-challenge/domain"
+	"github.com/fiskaly/coding-challenges/signing-service-challenge/persistence"
+	"github.com/fiskaly/coding-challenges/signing-service-challenge/service"
+)
+
+func newService() *service.Devices {
+	return service.New(
+		persistence.NewInMemoryDeviceRepository(),
+		map[domain.Algorithm]service.KeyFactory{
+			"RSA": crypto.RSAKeyFactory{Bits: 1024},
+			"ECC": crypto.ECCKeyFactory{},
+		},
+		service.DefaultConfig(),
+	)
+}
+
+// stubFactory returns a fixed signer and counts how often it was asked for a
+// key pair.
+type stubFactory struct {
+	signer crypto.Signer
+	calls  *atomic.Int32
+}
+
+func (f stubFactory) Generate() (crypto.Signer, []byte, error) {
+	f.calls.Add(1)
+	return f.signer, []byte("pem"), nil
+}
+
+type failingSigner struct{}
+
+func (failingSigner) Sign([]byte) ([]byte, error) { return nil, errors.New("hsm unavailable") }
+
+func newStubService(signer crypto.Signer) (*service.Devices, *atomic.Int32) {
+	calls := &atomic.Int32{}
+	svc := service.New(
+		persistence.NewInMemoryDeviceRepository(),
+		map[domain.Algorithm]service.KeyFactory{"STUB": stubFactory{signer: signer, calls: calls}},
+		service.DefaultConfig(),
+	)
+	return svc, calls
+}
+
+func TestCreateDevice(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("creates a device with a key pair and a zero counter", func(t *testing.T) {
+		svc := newService()
+		id := uuid.New()
+
+		device, err := svc.CreateDevice(ctx, id, "RSA", "till 1")
+		require.NoError(t, err)
+
+		assert.Equal(t, id, device.ID)
+		assert.Equal(t, domain.Algorithm("RSA"), device.Algorithm)
+		assert.Equal(t, "till 1", device.Label)
+		assert.Zero(t, device.SignatureCounter)
+		_, err = crypto.ParsePublicKeyPEM([]byte(device.PublicKeyPEM))
+		assert.NoError(t, err)
+	})
+
+	t.Run("rejects a duplicate ID", func(t *testing.T) {
+		svc := newService()
+		id := uuid.New()
+		_, err := svc.CreateDevice(ctx, id, "ECC", "")
+		require.NoError(t, err)
+
+		_, err = svc.CreateDevice(ctx, id, "RSA", "")
+
+		assert.ErrorIs(t, err, domain.ErrDeviceExists)
+	})
+
+	t.Run("returns the stored device for a retry without generating a key", func(t *testing.T) {
+		svc, calls := newStubService(failingSigner{})
+		id := uuid.New()
+		created, err := svc.CreateDevice(ctx, id, "STUB", "till 1")
+		require.NoError(t, err)
+
+		retried, err := svc.CreateDevice(ctx, id, "STUB", "till 1")
+
+		require.NoError(t, err)
+		assert.Equal(t, created, retried)
+		assert.Equal(t, int32(1), calls.Load())
+	})
+
+	t.Run("rejects a duplicate ID with a different label", func(t *testing.T) {
+		svc, _ := newStubService(failingSigner{})
+		id := uuid.New()
+		_, err := svc.CreateDevice(ctx, id, "STUB", "till 1")
+		require.NoError(t, err)
+
+		_, err = svc.CreateDevice(ctx, id, "STUB", "till 2")
+
+		assert.ErrorIs(t, err, domain.ErrDeviceExists)
+	})
+
+	t.Run("gives concurrent creates of the same device one key pair", func(t *testing.T) {
+		const requests = 8
+		svc := newService()
+		id := uuid.New()
+
+		results := make([]domain.DeviceInfo, requests)
+		var wg sync.WaitGroup
+		for i := 0; i < requests; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				device, err := svc.CreateDevice(ctx, id, "ECC", "till")
+				assert.NoError(t, err)
+				results[i] = device
+			}(i)
+		}
+		wg.Wait()
+
+		for _, result := range results {
+			assert.Equal(t, results[0], result)
+		}
+	})
+
+	t.Run("rejects an unsupported algorithm without echoing it", func(t *testing.T) {
+		_, err := newService().CreateDevice(ctx, uuid.New(), "DSA-unknown", "")
+
+		assert.ErrorIs(t, err, domain.ErrUnsupportedAlgorithm)
+		assert.NotContains(t, err.Error(), "DSA-unknown")
+		assert.Contains(t, err.Error(), "ECC, RSA", "names the supported algorithms")
+	})
+
+	t.Run("rejects the nil UUID and stores nothing", func(t *testing.T) {
+		svc, _ := newStubService(failingSigner{})
+
+		_, err := svc.CreateDevice(ctx, uuid.Nil, "STUB", "")
+
+		assert.ErrorIs(t, err, domain.ErrInvalidInput)
+		devices, err := svc.ListDevices(ctx)
+		require.NoError(t, err)
+		assert.Empty(t, devices)
+	})
+
+	t.Run("does not generate a key or store a device for a cancelled request", func(t *testing.T) {
+		svc, calls := newStubService(failingSigner{})
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		id := uuid.New()
+
+		_, err := svc.CreateDevice(cancelled, id, "STUB", "")
+
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Zero(t, calls.Load())
+		_, err = svc.GetDevice(ctx, id)
+		assert.ErrorIs(t, err, domain.ErrDeviceNotFound)
+	})
+
+	t.Run("rejects an oversized label before generating a key", func(t *testing.T) {
+		svc, calls := newStubService(failingSigner{})
+
+		_, err := svc.CreateDevice(ctx, uuid.New(), "STUB", strings.Repeat("a", domain.MaxLabelBytes+1))
+
+		assert.ErrorIs(t, err, domain.ErrInvalidInput)
+		assert.Zero(t, calls.Load())
+	})
+
+	t.Run("rejects a factory that returns no signer", func(t *testing.T) {
+		svc, _ := newStubService(nil)
+		id := uuid.New()
+
+		_, err := svc.CreateDevice(ctx, id, "STUB", "")
+
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, domain.ErrInvalidInput)
+		_, err = svc.GetDevice(ctx, id)
+		assert.ErrorIs(t, err, domain.ErrDeviceNotFound, "nothing is stored")
+	})
+}
+
+// blockingFactory signals on entered and then blocks until release is closed.
+type blockingFactory struct {
+	entered chan<- struct{}
+	release <-chan struct{}
+}
+
+func (f blockingFactory) Generate() (crypto.Signer, []byte, error) {
+	f.entered <- struct{}{}
+	<-f.release
+	return failingSigner{}, []byte("pem"), nil
+}
+
+func TestCreateDeviceLimitsConcurrentKeyGeneration(t *testing.T) {
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	svc := service.New(
+		persistence.NewInMemoryDeviceRepository(),
+		map[domain.Algorithm]service.KeyFactory{"STUB": blockingFactory{entered: entered, release: release}},
+		service.Config{MaxConcurrentKeyGenerations: 1},
+	)
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := svc.CreateDevice(context.Background(), uuid.New(), "STUB", "")
+		first <- err
+	}()
+	<-entered // the only slot is taken
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := svc.CreateDevice(ctx, uuid.New(), "STUB", "")
+
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Empty(t, entered, "the second request generated a key")
+	close(release)
+	assert.NoError(t, <-first)
+}
+
+func TestGetAndListDevices(t *testing.T) {
+	ctx := context.Background()
+	svc := newService()
+
+	_, err := svc.GetDevice(ctx, uuid.New())
+	assert.ErrorIs(t, err, domain.ErrDeviceNotFound)
+
+	for i := 0; i < 3; i++ {
+		_, err := svc.CreateDevice(ctx, uuid.New(), "ECC", "")
+		require.NoError(t, err)
+	}
+	devices, err := svc.ListDevices(ctx)
+	require.NoError(t, err)
+	assert.Len(t, devices, 3)
+}
+
+func TestSignTransaction(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("starts the chain with the canonical device ID and continues it", func(t *testing.T) {
+		svc := newService()
+		device, err := svc.CreateDevice(ctx, uuid.New(), "ECC", "")
+		require.NoError(t, err)
+
+		first, err := svc.SignTransaction(ctx, device.ID, "a", uuid.Nil)
+		require.NoError(t, err)
+		second, err := svc.SignTransaction(ctx, device.ID, "b", uuid.Nil)
+		require.NoError(t, err)
+
+		assert.Equal(t, "0_a_"+base64.StdEncoding.EncodeToString([]byte(device.ID.String())), first.SignedData)
+		assert.Equal(t, "1_b_"+base64.StdEncoding.EncodeToString(first.Value), second.SignedData)
+	})
+
+	t.Run("reports an unknown device", func(t *testing.T) {
+		_, err := newService().SignTransaction(ctx, uuid.New(), "data", uuid.Nil)
+
+		assert.ErrorIs(t, err, domain.ErrDeviceNotFound)
+	})
+
+	t.Run("rejects empty data even for an unknown device", func(t *testing.T) {
+		_, err := newService().SignTransaction(ctx, uuid.New(), "", uuid.Nil)
+
+		assert.ErrorIs(t, err, domain.ErrInvalidInput)
+	})
+
+	t.Run("rejects data over the configured limit", func(t *testing.T) {
+		svc := service.New(
+			persistence.NewInMemoryDeviceRepository(),
+			map[domain.Algorithm]service.KeyFactory{"ECC": crypto.ECCKeyFactory{}},
+			service.Config{MaxDataBytes: 4},
+		)
+		device, err := svc.CreateDevice(ctx, uuid.New(), "ECC", "")
+		require.NoError(t, err)
+
+		_, err = svc.SignTransaction(ctx, device.ID, "12345", uuid.Nil)
+		assert.ErrorIs(t, err, domain.ErrInvalidInput)
+		assert.Contains(t, err.Error(), "must not exceed 4 bytes")
+
+		_, err = svc.SignTransaction(ctx, device.ID, "1234", uuid.Nil)
+		assert.NoError(t, err, "data at the limit is accepted")
+	})
+
+	t.Run("names the device once when the signer fails", func(t *testing.T) {
+		svc, _ := newStubService(failingSigner{})
+		device, err := svc.CreateDevice(ctx, uuid.New(), "STUB", "")
+		require.NoError(t, err)
+
+		_, err = svc.SignTransaction(ctx, device.ID, "data", uuid.Nil)
+
+		require.Error(t, err)
+		assert.Equal(t, 1, strings.Count(err.Error(), device.ID.String()), err.Error())
+	})
+}
+
+// TestSignTransactionConcurrently proves the core guarantees of the spec
+// under concurrent load on a single device: every counter value from 0 to n-1
+// is used exactly once, each signed data chains to the previous signature
+// (base64(id) for the first), and every signature verifies against the
+// device's public key.
+func TestSignTransactionConcurrently(t *testing.T) {
+	const signatures = 200
+
+	for _, algorithm := range []domain.Algorithm{"RSA", "ECC"} {
+		t.Run(string(algorithm), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			svc := newService()
+			device, err := svc.CreateDevice(ctx, uuid.New(), algorithm, "")
+			require.NoError(t, err)
+
+			results := make([]domain.Signature, signatures)
+			var wg sync.WaitGroup
+			for i := 0; i < signatures; i++ {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					signature, err := svc.SignTransaction(ctx, device.ID, fmt.Sprintf("tx-%d", i), uuid.Nil)
+					assert.NoError(t, err)
+					results[i] = signature
+				}(i)
+			}
+			wg.Wait()
+
+			byCounter := make(map[uint64]domain.Signature, signatures)
+			for _, result := range results {
+				counter := counterOf(t, result.SignedData)
+				_, duplicate := byCounter[counter]
+				require.False(t, duplicate, "counter %d used twice", counter)
+				byCounter[counter] = result
+			}
+
+			previous := base64.StdEncoding.EncodeToString([]byte(device.ID.String()))
+			for counter := uint64(0); counter < signatures; counter++ {
+				result, ok := byCounter[counter]
+				require.True(t, ok, "gap: counter %d missing", counter)
+				assert.True(t, strings.HasSuffix(result.SignedData, "_"+previous),
+					"counter %d does not chain to the previous signature", counter)
+				assert.NoError(t, crypto.Verify([]byte(device.PublicKeyPEM), []byte(result.SignedData), result.Value),
+					"counter %d", counter)
+				previous = base64.StdEncoding.EncodeToString(result.Value)
+			}
+
+			stored, err := svc.GetDevice(ctx, device.ID)
+			require.NoError(t, err)
+			assert.Equal(t, uint64(signatures), stored.SignatureCounter)
+		})
+	}
+}
+
+func counterOf(t *testing.T, signedData string) uint64 {
+	t.Helper()
+	prefix, _, found := strings.Cut(signedData, "_")
+	require.True(t, found, "malformed signed data %q", signedData)
+	counter, err := strconv.ParseUint(prefix, 10, 64)
+	require.NoError(t, err, "malformed signed data %q", signedData)
+	return counter
+}
+
+func TestSignTransactionWithIdempotencyKey(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("returns the first signature for a retry", func(t *testing.T) {
+		svc := newService()
+		device, err := svc.CreateDevice(ctx, uuid.New(), "ECC", "")
+		require.NoError(t, err)
+
+		key1, key2 := uuid.New(), uuid.New()
+
+		first, err := svc.SignTransaction(ctx, device.ID, "a", key1)
+		require.NoError(t, err)
+		retry, err := svc.SignTransaction(ctx, device.ID, "a", key1)
+		require.NoError(t, err)
+		next, err := svc.SignTransaction(ctx, device.ID, "b", key2)
+		require.NoError(t, err)
+
+		assert.Equal(t, first, retry)
+		assert.Equal(t, "1_b_"+base64.StdEncoding.EncodeToString(first.Value), next.SignedData)
+		stored, err := svc.GetDevice(ctx, device.ID)
+		require.NoError(t, err)
+		assert.Equal(t, uint64(2), stored.SignatureCounter)
+	})
+
+	t.Run("rejects a repeated key with different data", func(t *testing.T) {
+		svc := newService()
+		device, err := svc.CreateDevice(ctx, uuid.New(), "ECC", "")
+		require.NoError(t, err)
+
+		key := uuid.New()
+
+		_, err = svc.SignTransaction(ctx, device.ID, "a", key)
+		require.NoError(t, err)
+		_, err = svc.SignTransaction(ctx, device.ID, "b", key)
+
+		assert.ErrorIs(t, err, domain.ErrIdempotencyKeyReused)
+	})
+}
