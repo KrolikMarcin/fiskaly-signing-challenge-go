@@ -1,80 +1,96 @@
+// Package api exposes the signature device use cases as a REST API under
+// /api/v0.
 package api
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
+
+	"github.com/google/uuid"
+
+	"github.com/fiskaly/coding-challenges/signing-service-challenge/domain"
 )
 
-// Response is the generic API response container.
-type Response struct {
-	Data interface{} `json:"data"`
-}
-
-// ErrorResponse is the generic error API response container.
-type ErrorResponse struct {
-	Errors []string `json:"errors"`
+// DeviceService is the set of use cases the HTTP layer exposes.
+type DeviceService interface {
+	CreateDevice(ctx context.Context, id uuid.UUID, algorithm domain.Algorithm, label string) (domain.DeviceInfo, error)
+	GetDevice(ctx context.Context, id uuid.UUID) (domain.DeviceInfo, error)
+	ListDevices(ctx context.Context) ([]domain.DeviceInfo, error)
+	SignTransaction(ctx context.Context, deviceID uuid.UUID, data string, idempotencyKey uuid.UUID) (domain.Signature, error)
 }
 
 // Server manages HTTP requests and dispatches them to the appropriate services.
 type Server struct {
-	listenAddress string
+	config  Config
+	devices DeviceService
+	logger  *slog.Logger
 }
 
-// NewServer is a factory to instantiate a new Server.
-func NewServer(listenAddress string) *Server {
+// NewServer is a factory to instantiate a new Server. Unset fields of config
+// take their values from DefaultConfig; a nil logger means slog.Default().
+func NewServer(config Config, devices DeviceService, logger *slog.Logger) *Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
+
 	return &Server{
-		listenAddress: listenAddress,
-		// TODO: add services / further dependencies here ...
+		config:  config.withDefaults(),
+		devices: devices,
+		logger:  logger,
 	}
 }
 
-// Run registers all HandlerFuncs for the existing HTTP routes and starts the Server.
-func (s *Server) Run() error {
-	mux := http.NewServeMux()
+// Run listens on the server's address and serves until ctx is cancelled; see
+// Serve.
+func (s *Server) Run(ctx context.Context) error {
+	var listenConfig net.ListenConfig
 
-	mux.Handle("/api/v0/health", http.HandlerFunc(s.Health))
-
-	// TODO: register further HandlerFuncs here ...
-
-	return http.ListenAndServe(s.listenAddress, mux)
-}
-
-// WriteInternalError writes a default internal error message as an HTTP response.
-func WriteInternalError(w http.ResponseWriter) {
-	w.WriteHeader(http.StatusInternalServerError)
-	w.Write([]byte(http.StatusText(http.StatusInternalServerError)))
-}
-
-// WriteErrorResponse takes an HTTP status code and a slice of errors
-// and writes those as an HTTP error response in a structured format.
-func WriteErrorResponse(w http.ResponseWriter, code int, errors []string) {
-	w.WriteHeader(code)
-
-	errorResponse := ErrorResponse{
-		Errors: errors,
-	}
-
-	bytes, err := json.Marshal(errorResponse)
+	listener, err := listenConfig.Listen(ctx, "tcp", s.config.ListenAddress)
 	if err != nil {
-		WriteInternalError(w)
+		return fmt.Errorf("listen on %s: %w", s.config.ListenAddress, err)
 	}
 
-	w.Write(bytes)
+	return s.Serve(ctx, listener)
 }
 
-// WriteAPIResponse takes an HTTP status code and a generic data struct
-// and writes those as an HTTP response in a structured format.
-func WriteAPIResponse(w http.ResponseWriter, code int, data interface{}) {
-	w.WriteHeader(code)
-
-	response := Response{
-		Data: data,
+// Serve serves on listener and blocks until ctx is cancelled, then shuts down
+// gracefully: it stops accepting connections and waits for in-flight
+// requests to finish, up to Config.ShutdownTimeout; connections still active
+// after that are closed. It closes listener.
+func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
+	s.logger.Info("listening", "address", listener.Addr().String())
+	server := &http.Server{
+		Handler:           s.Handler(),
+		ErrorLog:          slog.NewLogLogger(s.logger.Handler(), slog.LevelError),
+		ReadHeaderTimeout: s.config.ReadHeaderTimeout,
+		ReadTimeout:       s.config.ReadTimeout,
+		WriteTimeout:      s.config.WriteTimeout,
+		IdleTimeout:       s.config.IdleTimeout,
 	}
 
-	bytes, err := json.MarshalIndent(response, "", "  ")
-	if err != nil {
-		WriteInternalError(w)
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- server.Serve(listener)
+	}()
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("serve on %s: %w", listener.Addr(), err)
+	case <-ctx.Done():
 	}
 
-	w.Write(bytes)
+	s.logger.Info("shutting down")
+	// ctx is already done, so in-flight requests get a fresh timeout.
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.config.ShutdownTimeout)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return errors.Join(fmt.Errorf("shutdown: %w", err), server.Close())
+	}
+
+	return nil
 }

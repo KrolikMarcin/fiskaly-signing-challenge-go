@@ -2,24 +2,18 @@ package api
 
 import "net/http"
 
-type HealthResponse struct {
+// healthResponse is the JSON response of GET /api/v0/health.
+type healthResponse struct {
 	Status  string `json:"status"`
 	Version string `json:"version"`
 }
 
-// Health evaluates the health of the service and writes a standardized response.
-func (s *Server) Health(response http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodGet {
-		WriteErrorResponse(response, http.StatusMethodNotAllowed, []string{
-			http.StatusText(http.StatusMethodNotAllowed),
-		})
-		return
-	}
-
-	health := HealthResponse{
+// health evaluates the health of the service and writes a standardized response.
+func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+	health := healthResponse{
 		Status:  "pass",
 		Version: "v0",
 	}
 
-	WriteAPIResponse(response, http.StatusOK, health)
+	writeAPIResponse(w, http.StatusOK, health)
 }
