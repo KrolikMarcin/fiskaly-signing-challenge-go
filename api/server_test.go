@@ -2,10 +2,12 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -69,10 +71,57 @@ func TestServeFinishesInFlightRequestsOnShutdown(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 	close(release)
 
-	got := <-responses
+	got := receive(t, responses)
 	require.NoError(t, got.err)
 	assert.Equal(t, http.StatusOK, got.status)
-	assert.NoError(t, <-served)
+	assert.NoError(t, receive(t, served))
+}
+
+// TestServeClosesConnectionsAfterShutdownTimeout holds a request past
+// ShutdownTimeout. Serve must give up waiting, close the connection and
+// return the deadline error.
+func TestServeClosesConnectionsAfterShutdownTimeout(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	config := api.DefaultConfig()
+	config.ShutdownTimeout = 50 * time.Millisecond
+	devices := &stubDevices{listEntered: entered, listRelease: release}
+	server := api.NewServer(config, devices, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(ctx, listener) }()
+
+	requestErr := make(chan error, 1)
+	go func() {
+		response, err := http.Get("http://" + listener.Addr().String() + "/api/v0/devices")
+		if err == nil {
+			response.Body.Close()
+		}
+		requestErr <- err
+	}()
+
+	receive(t, entered)
+	cancel()
+
+	assert.ErrorIs(t, receive(t, served), context.DeadlineExceeded)
+	assert.Error(t, receive(t, requestErr), "the held connection is closed")
+}
+
+func TestNewServerAcceptsANilLogger(t *testing.T) {
+	server := httptest.NewServer(api.NewServer(api.DefaultConfig(), &stubDevices{err: errors.New("boom")}, nil).Handler())
+	t.Cleanup(server.Close)
+
+	response, err := http.Get(server.URL + "/api/v0/devices")
+	require.NoError(t, err)
+	response.Body.Close()
+
+	assert.Equal(t, http.StatusInternalServerError, response.StatusCode)
 }
 
 // panickingDevices panics when devices are listed.
@@ -99,7 +148,7 @@ func TestServeLogsHandlerPanicsThroughLogger(t *testing.T) {
 		response.Body.Close()
 	}
 	cancel()
-	require.NoError(t, <-served)
+	require.NoError(t, receive(t, served))
 
 	assert.Contains(t, logs.String(), `"level":"ERROR","msg":"http: panic serving`)
 }

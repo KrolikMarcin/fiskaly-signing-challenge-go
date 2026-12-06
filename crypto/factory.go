@@ -7,24 +7,26 @@ import (
 	"fmt"
 )
 
+// publicKeyPEMType is the PEM block type of PKIX-encoded public keys.
 const publicKeyPEMType = "PUBLIC KEY"
 
 // RSAKeyFactory creates RSA key pairs and their signers.
 type RSAKeyFactory struct {
-	// Bits is the key size; zero means DefaultRSAKeyBits.
+	// Bits is the key size; zero means DefaultRSAKeyBits. Sizes below
+	// MinRSAKeyBits are rejected.
 	Bits int
 }
 
 // Generate creates a new RSA key pair and returns a signer for it together
 // with the PEM-encoded public key.
-func (f RSAKeyFactory) Generate() (Signer, []byte, error) {
+func (f RSAKeyFactory) Generate() (RSASigner, []byte, error) {
 	keyPair, err := (&RSAGenerator{Bits: f.Bits}).Generate()
 	if err != nil {
-		return nil, nil, fmt.Errorf("generate rsa key: %w", err)
+		return RSASigner{}, nil, fmt.Errorf("generate rsa key: %w", err)
 	}
 	publicKeyPEM, err := encodePublicKeyPEM(keyPair.Public)
 	if err != nil {
-		return nil, nil, err
+		return RSASigner{}, nil, err
 	}
 	return NewRSASigner(keyPair.Private), publicKeyPEM, nil
 }
@@ -34,14 +36,14 @@ type ECCKeyFactory struct{}
 
 // Generate creates a new ECC key pair and returns a signer for it together
 // with the PEM-encoded public key.
-func (ECCKeyFactory) Generate() (Signer, []byte, error) {
+func (ECCKeyFactory) Generate() (ECDSASigner, []byte, error) {
 	keyPair, err := (&ECCGenerator{}).Generate()
 	if err != nil {
-		return nil, nil, fmt.Errorf("generate ecc key: %w", err)
+		return ECDSASigner{}, nil, fmt.Errorf("generate ecc key: %w", err)
 	}
 	publicKeyPEM, err := encodePublicKeyPEM(keyPair.Public)
 	if err != nil {
-		return nil, nil, err
+		return ECDSASigner{}, nil, err
 	}
 	return NewECDSASigner(keyPair.Private), publicKeyPEM, nil
 }

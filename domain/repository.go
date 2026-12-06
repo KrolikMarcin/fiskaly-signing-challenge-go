@@ -25,10 +25,11 @@ type DeviceRepository interface {
 	// stores fn's changes and appends the signature fn returns to the
 	// device's signature log, in the same step. It returns ErrDeviceNotFound
 	// for an unknown ID, and ctx.Err() without running fn if ctx is done
-	// before fn starts, including while it waits for the device. fn must not
-	// call the repository.
+	// before fn starts, including while it waits for the device. fn must call
+	// Device.Sign exactly once and must not call the repository.
 	//
-	// An idempotencyKey other than uuid.Nil is stored with the signature. If
+	// An idempotencyKey other than uuid.Nil is stored with the signature and
+	// needs a non-empty requestFingerprint that identifies the request. If
 	// it is already stored for the device, Sign returns that signature
 	// without running fn, or ErrIdempotencyKeyReused if requestFingerprint
 	// differs from the one stored with it.

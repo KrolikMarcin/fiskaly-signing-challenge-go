@@ -64,6 +64,8 @@ type Signature struct {
 // MaxLabelBytes is the maximum length of a device label.
 const MaxLabelBytes = 256
 
+// errNilSigner reports a device built without a signer; errNilDeviceID
+// rejects the nil UUID as a device ID.
 var (
 	errNilSigner   = errors.New("device has no signer")
 	errNilDeviceID = fmt.Errorf("%w: device id must not be the nil UUID", ErrInvalidInput)
@@ -72,8 +74,8 @@ var (
 // NewDevice validates the input and creates a device with a zero signature
 // counter.
 func NewDevice(id uuid.UUID, algorithm Algorithm, label string, signer Signer, publicKeyPEM []byte) (Device, error) {
-	if id == uuid.Nil {
-		return Device{}, errNilDeviceID
+	if err := ValidateDeviceID(id); err != nil {
+		return Device{}, err
 	}
 	if err := ValidateLabel(label); err != nil {
 		return Device{}, err
@@ -97,10 +99,18 @@ func ParseDeviceID(s string) (uuid.UUID, error) {
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("%w: device id is not a valid UUID", ErrInvalidInput)
 	}
-	if id == uuid.Nil {
-		return uuid.Nil, errNilDeviceID
+	if err := ValidateDeviceID(id); err != nil {
+		return uuid.Nil, err
 	}
 	return id, nil
+}
+
+// ValidateDeviceID checks that id is not the nil UUID.
+func ValidateDeviceID(id uuid.UUID) error {
+	if id == uuid.Nil {
+		return errNilDeviceID
+	}
+	return nil
 }
 
 // ValidateLabel checks that label is at most MaxLabelBytes long.

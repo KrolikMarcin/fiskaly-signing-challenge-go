@@ -19,15 +19,15 @@ The challenge asks for storage that is in-memory now but replaceable by a relati
 
 ```
 api ──▶ service ──▶ domain ◀── persistence
-          │
-          └──▶ crypto
+
+crypto: imported only by main.go
 ```
 
 - `api`: HTTP only.
 - `service`: the use cases (create, get, list, sign); picks the key factory and calls the repository.
 - `domain`: `Device` and its `Sign` rule, `DeviceInfo`, the `Signer` and `DeviceRepository` interfaces, sentinel errors. It imports no project package.
 - `persistence`: the in-memory repository.
-- `crypto`: signers and key factories. Its signers satisfy `domain.Signer` without importing `domain`.
+- `crypto`: signers and key factories. Its signers satisfy `domain.Signer` without importing `domain`; `main.go` wires its factories into the service through `service.Factory`.
 
 Pros and cons:
 

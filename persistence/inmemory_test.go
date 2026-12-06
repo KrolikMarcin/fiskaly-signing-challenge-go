@@ -75,7 +75,11 @@ func holdDevice(t *testing.T, repo *persistence.InMemoryDeviceRepository, id uui
 		})
 		done <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("Sign returned before fn blocked: %v", err)
+	}
 
 	var once sync.Once
 	release = func() {
@@ -260,23 +264,32 @@ func TestSign(t *testing.T) {
 		cancel()
 
 		// The device is still held, so the waiter can only return by giving up.
-		assert.ErrorIs(t, <-waiting, context.Canceled)
+		select {
+		case err := <-waiting:
+			assert.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Sign kept waiting for the device after its context was cancelled")
+		}
 		release()
 		assert.Zero(t, runs, "fn ran for a cancelled request")
 		assert.Len(t, repo.SignatureLog(idA), 1, "only the held signature is stored")
 	})
 
 	t.Run("does not run fn when the context is already done", func(t *testing.T) {
-		repo := newRepoWith(t, newDevice(t, idA, ""))
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		var runs int
+		// With a free device, select picks either case at random, so repeat
+		// until both orders have been taken.
+		for range 50 {
+			repo := newRepoWith(t, newDevice(t, idA, ""))
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			var runs int
 
-		_, err := repo.Sign(ctx, idA, uuid.Nil, "", signWith("tx", &runs))
+			_, err := repo.Sign(ctx, idA, uuid.Nil, "", signWith("tx", &runs))
 
-		assert.ErrorIs(t, err, context.Canceled)
-		assert.Zero(t, runs)
-		assert.Empty(t, repo.SignatureLog(idA))
+			require.ErrorIs(t, err, context.Canceled)
+			require.Zero(t, runs)
+			require.Empty(t, repo.SignatureLog(idA))
+		}
 	})
 
 	t.Run("serializes concurrent signing with the same device", func(t *testing.T) {

@@ -13,7 +13,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,16 +55,20 @@ type envelope[T any] struct {
 
 func newTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	return newTestServerWith(t, api.DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func newTestServerWith(t *testing.T, config api.Config, logger *slog.Logger) *httptest.Server {
+	t.Helper()
 	devices := service.New(
 		persistence.NewInMemoryDeviceRepository(),
 		map[domain.Algorithm]service.KeyFactory{
-			"RSA": crypto.RSAKeyFactory{Bits: 1024},
-			"ECC": crypto.ECCKeyFactory{},
+			"RSA": service.Factory(crypto.RSAKeyFactory{Bits: 1024}.Generate),
+			"ECC": service.Factory(crypto.ECCKeyFactory{}.Generate),
 		},
 		service.DefaultConfig(),
 	)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := httptest.NewServer(api.NewServer(api.DefaultConfig(), devices, logger).Handler())
+	server := httptest.NewServer(api.NewServer(config, devices, logger).Handler())
 	t.Cleanup(server.Close)
 	return server
 }
@@ -134,6 +140,76 @@ func TestSigningFlow(t *testing.T) {
 
 			_, fetched = call[device](t, http.MethodGet, server.URL+"/api/v0/devices/"+id, "")
 			assert.Equal(t, uint64(3), fetched.Data.SignatureCounter)
+		})
+	}
+}
+
+// TestSigningConcurrently signs with one device from many clients at once over
+// HTTP and checks that the counters form 0..n-1 with no gaps or duplicates and
+// that the signatures form one verifiable chain.
+func TestSigningConcurrently(t *testing.T) {
+	const requests = 100
+
+	for _, algorithm := range []string{"RSA", "ECC"} {
+		t.Run(algorithm, func(t *testing.T) {
+			t.Parallel()
+			server := newTestServer(t)
+			id := uuid.NewString()
+			created := createDevice(t, server, id, algorithm)
+			url := server.URL + "/api/v0/devices/" + id + "/signatures"
+
+			// results[i] is the signature returned to client i; require must not
+			// run outside the test goroutine, so clients only assert.
+			results := make([]signature, requests)
+			var wg sync.WaitGroup
+			for i := 0; i < requests; i++ {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					body := fmt.Sprintf(`{"data_to_be_signed": "tx-%d"}`, i)
+					response, err := server.Client().Post(url, "application/json", strings.NewReader(body))
+					if !assert.NoError(t, err) {
+						return
+					}
+					defer response.Body.Close()
+					var decoded envelope[signature]
+					assert.NoError(t, json.NewDecoder(response.Body).Decode(&decoded))
+					assert.Equal(t, http.StatusOK, response.StatusCode, decoded.Errors)
+					results[i] = decoded.Data
+				}(i)
+			}
+			wg.Wait()
+			require.False(t, t.Failed(), "a signing request failed")
+
+			// client is the index of the client that got each counter.
+			client := make(map[uint64]int, requests)
+			for i, result := range results {
+				prefix, _, found := strings.Cut(result.SignedData, "_")
+				require.True(t, found, "malformed signed data %q", result.SignedData)
+				counter, err := strconv.ParseUint(prefix, 10, 64)
+				require.NoError(t, err, "malformed signed data %q", result.SignedData)
+				_, duplicate := client[counter]
+				require.False(t, duplicate, "counter %d used twice", counter)
+				client[counter] = i
+			}
+
+			previous := base64.StdEncoding.EncodeToString([]byte(id))
+			for counter := uint64(0); counter < requests; counter++ {
+				i, ok := client[counter]
+				require.True(t, ok, "gap: counter %d missing", counter)
+				result := results[i]
+				assert.Equal(t, fmt.Sprintf("%d_tx-%d_%s", counter, i, previous), result.SignedData,
+					"counter %d: wrong data or chain", counter)
+				rawSignature, err := base64.StdEncoding.DecodeString(result.Signature)
+				require.NoError(t, err)
+				assert.NoError(t, crypto.Verify([]byte(created.PublicKey), []byte(result.SignedData), rawSignature),
+					"counter %d", counter)
+				previous = result.Signature
+			}
+
+			response, fetched := call[device](t, http.MethodGet, server.URL+"/api/v0/devices/"+id, "")
+			require.Equal(t, http.StatusOK, response.StatusCode)
+			assert.Equal(t, uint64(requests), fetched.Data.SignatureCounter)
 		})
 	}
 }
@@ -330,7 +406,8 @@ func TestNotFoundAndConflictMessages(t *testing.T) {
 // closes the connection for writing: a client fault that must get a 400, and
 // whose read error, which names network addresses, must not reach the body.
 func TestTruncatedBody(t *testing.T) {
-	server := newTestServer(t)
+	var logs syncBuffer
+	server := newTestServerWith(t, api.DefaultConfig(), slog.New(slog.NewJSONHandler(&logs, nil)))
 	conn, err := net.Dial("tcp", server.Listener.Addr().String())
 	require.NoError(t, err)
 	defer conn.Close()
@@ -351,6 +428,63 @@ func TestTruncatedBody(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, response.StatusCode, string(body))
 	assert.NotContains(t, string(body), "127.0.0.1")
+	assert.Contains(t, logs.String(), "could not read request body", "the cause is logged")
+}
+
+// TestSignValidatesThePathBeforeTheBody checks that an invalid device ID is
+// rejected before the body is read, so a failed read never logs an arbitrary
+// path.
+func TestSignValidatesThePathBeforeTheBody(t *testing.T) {
+	server := newTestServer(t)
+
+	response, decoded := call[json.RawMessage](t, http.MethodPost,
+		server.URL+"/api/v0/devices/"+strings.Repeat("x", 1000)+"/signatures", `{"data_to_be_signed":`)
+
+	require.Equal(t, http.StatusBadRequest, response.StatusCode)
+	assert.Equal(t, []string{"invalid input: device id is not a valid UUID"}, decoded.Errors)
+}
+
+// TestZeroConfigUsesDefaults checks that a zero Config serves requests with
+// the default limits instead of taking zero literally.
+func TestZeroConfigUsesDefaults(t *testing.T) {
+	server := newTestServerWith(t, api.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	id := uuid.NewString()
+
+	createDevice(t, server, id, "ECC")
+	response, signed := call[signature](t, http.MethodPost, server.URL+"/api/v0/devices/"+id+"/signatures",
+		`{"data_to_be_signed": "x"}`)
+
+	assert.Equal(t, http.StatusOK, response.StatusCode, signed.Errors)
+}
+
+// TestSignErrorMessages checks the exact 400 messages of the sign endpoint,
+// so no wrapping context, such as the device ID, reaches the client.
+func TestSignErrorMessages(t *testing.T) {
+	server := newTestServer(t)
+	id := uuid.NewString()
+	createDevice(t, server, id, "ECC")
+	signaturesURL := server.URL + "/api/v0/devices/" + id + "/signatures"
+	limit := service.DefaultConfig().MaxDataBytes
+
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"empty data", `{"data_to_be_signed": ""}`, "invalid input: data to be signed must not be empty"},
+		{"missing data", `{}`, "invalid input: data to be signed must not be empty"},
+		{"data too large", `{"data_to_be_signed": "` + strings.Repeat("a", limit+1) + `"}`,
+			fmt.Sprintf("invalid input: data to be signed must not exceed %d bytes", limit)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			response, decoded := call[json.RawMessage](t, http.MethodPost, signaturesURL, tt.body)
+
+			require.Equal(t, http.StatusBadRequest, response.StatusCode)
+			assert.Equal(t, []string{tt.want}, decoded.Errors)
+		})
+	}
 }
 
 // TestUnexpectedErrors covers errors that are not the client's fault: their
@@ -386,6 +520,17 @@ func TestUnexpectedErrors(t *testing.T) {
 			assert.Contains(t, logs.String(), tt.expectedLevel)
 		})
 	}
+}
+
+func TestListDevicesUnexpectedError(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	server := httptest.NewServer(api.NewServer(api.DefaultConfig(), &stubDevices{err: errors.New("db: secret dsn")}, logger).Handler())
+	t.Cleanup(server.Close)
+
+	response, decoded := call[json.RawMessage](t, http.MethodGet, server.URL+"/api/v0/devices", "")
+
+	assert.Equal(t, http.StatusInternalServerError, response.StatusCode)
+	assert.Equal(t, []string{"Internal Server Error"}, decoded.Errors)
 }
 
 // waitingDevices blocks GetDevice until the request's context is done.

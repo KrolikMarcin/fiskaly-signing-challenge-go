@@ -13,9 +13,12 @@ type config struct {
 	Server api.Config
 	// Devices holds the limits of the device use cases.
 	Devices service.Config
-	// RSAKeyBits is the size of generated RSA keys.
+	// RSAKeyBits is the size of generated RSA keys. Zero means
+	// crypto.DefaultRSAKeyBits; sizes below crypto.MinRSAKeyBits are rejected
+	// when a key is generated. NIST SP 800-131A requires at least 2048 bits
+	// for signatures.
 	RSAKeyBits int
-	// LogLevel is the minimum level that is logged.
+	// LogLevel is the minimum level that is logged. Zero is slog.LevelInfo.
 	LogLevel slog.Level
 }
 

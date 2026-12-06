@@ -11,13 +11,8 @@ import (
 	"fmt"
 )
 
-// Signer defines a contract for different types of signing implementations.
-// Implementations must be safe for concurrent use.
-type Signer interface {
-	Sign(dataToBeSigned []byte) ([]byte, error)
-}
-
-// RSASigner signs with RSA PKCS#1 v1.5 over a SHA-256 digest.
+// RSASigner signs with RSA PKCS#1 v1.5 over a SHA-256 digest. It is safe for
+// concurrent use.
 type RSASigner struct {
 	key *rsa.PrivateKey
 }
@@ -38,7 +33,7 @@ func (s RSASigner) Sign(data []byte) ([]byte, error) {
 }
 
 // ECDSASigner signs with ECDSA over a SHA-384 digest (matching the P-384 curve)
-// and returns an ASN.1 DER-encoded signature.
+// and returns an ASN.1 DER-encoded signature. It is safe for concurrent use.
 type ECDSASigner struct {
 	key *ecdsa.PrivateKey
 }
@@ -62,7 +57,7 @@ func (s ECDSASigner) Sign(data []byte) ([]byte, error) {
 var ErrInvalidSignature = errors.New("invalid signature")
 
 // Verify checks signature over data against a PEM-encoded PKIX public key,
-// using the scheme of the matching Signer.
+// using the scheme of RSASigner or ECDSASigner, by key type.
 func Verify(publicKeyPEM, data, signature []byte) error {
 	publicKey, err := ParsePublicKeyPEM(publicKeyPEM)
 	if err != nil {

@@ -14,6 +14,8 @@ import (
 	"github.com/fiskaly/coding-challenges/signing-service-challenge/service"
 )
 
+// main wires the key factories, repository, service and HTTP server, and
+// serves until SIGINT or SIGTERM; a second signal exits at once.
 func main() {
 	config := defaultConfig()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: config.LogLevel}))
@@ -26,14 +28,13 @@ func main() {
 
 	// Supported algorithms and their key factories.
 	keyFactories := map[domain.Algorithm]service.KeyFactory{
-		"RSA": crypto.RSAKeyFactory{Bits: config.RSAKeyBits},
-		"ECC": crypto.ECCKeyFactory{},
+		"RSA": service.Factory(crypto.RSAKeyFactory{Bits: config.RSAKeyBits}.Generate),
+		"ECC": service.Factory(crypto.ECCKeyFactory{}.Generate),
 	}
 	devices := service.New(persistence.NewInMemoryDeviceRepository(), keyFactories, config.Devices)
 
 	server := api.NewServer(config.Server, devices, logger)
 
-	logger.Info("starting server", "address", config.Server.ListenAddress)
 	if err := server.Run(ctx); err != nil {
 		logger.Error("server stopped with error", "error", err)
 		os.Exit(1)

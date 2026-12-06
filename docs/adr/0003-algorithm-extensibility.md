@@ -18,17 +18,18 @@ The system supports RSA and ECDSA. The spec asks for a signing design that can b
 ### A. Injected registry `map[Algorithm]KeyFactory` (chosen)
 
 ```go
-type KeyFactory interface {
-    Generate() (signer crypto.Signer, publicKeyPEM []byte, err error)
-}
+type KeyFactory func() (signer domain.Signer, publicKeyPEM []byte, err error)
+
+func Factory[S domain.Signer](generate func() (S, []byte, error)) KeyFactory
 ```
 
-`main.go` builds the registry and passes it to `service.New`. The service looks up the factory for the requested algorithm; an unknown name gives `ErrUnsupportedAlgorithm`. A `Device` holds only a `domain.Signer` and the public key PEM.
+`main.go` builds the registry, `"RSA": service.Factory(crypto.RSAKeyFactory{Bits: 2048}.Generate)`, and passes it to `service.New`. The service looks up the factory for the requested algorithm; an unknown name gives `ErrUnsupportedAlgorithm`. A `Device` holds only a `domain.Signer` and the public key PEM.
 
 - Pro: a new algorithm is a signer and factory in `crypto/`, a case in `crypto.Verify`, and one registry entry in `main.go`.
 - Pro: the mapping from `"RSA"` and `"ECC"` to code exists in one place.
-- Pro: tests inject factories with fast keys (`crypto.RSAKeyFactory{Bits: 1024}`) or stub signers.
-- Con: one more interface and a map to explain.
+- Pro: tests inject factories with fast keys (`crypto.RSAKeyFactory{Bits: 1024}`) or plain functions that return stub signers.
+- Pro: `service` declares the factory type it uses and imports only `domain`; `crypto` imports no project package and declares no interface.
+- Con: a function type, a small generic adapter and a map to explain.
 
 ### B. `switch` on the algorithm in the service
 
@@ -47,5 +48,6 @@ Option A. The factories reuse the provided key generators. RSA uses 2048-bit key
 ## Consequences
 
 - The set of supported algorithms is configuration in `main.go`, not domain code.
-- `KeyFactory` returns `crypto.Signer`, not `domain.Signer`, because Go has no covariant return types. The value converts implicitly when passed to `domain.NewDevice`.
+- The crypto factories return their concrete signer types. Go has no covariant return types, so `func() (RSASigner, []byte, error)` is not a `KeyFactory`; `service.Factory` converts it in one place, where the registry is built, instead of `crypto` declaring a copy of `domain.Signer` for the factories to return.
+- `Signer.Sign` and `KeyFactory` take no `context.Context`; a remote signer (HSM, KMS) would need one added so a slow call can be cancelled.
 - A persistent repository will also need to rebuild a signer from stored key bytes. The provided PEM marshalers are kept for that, unused for now.

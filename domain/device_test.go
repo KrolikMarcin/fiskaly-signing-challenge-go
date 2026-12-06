@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"strings"
@@ -20,8 +21,8 @@ const canonicalDeviceID = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
 
 var deviceID = uuid.MustParse(canonicalDeviceID)
 
-// fakeSigner returns a deterministic signature derived from its input, so
-// tests can predict the chain. While *err is non-nil it fails with that error.
+// fakeSigner returns the SHA-256 digest of its input, a fixed-size signature
+// tests can predict. While *err is non-nil it fails with that error.
 type fakeSigner struct {
 	err *error
 }
@@ -30,7 +31,8 @@ func (s fakeSigner) Sign(data []byte) ([]byte, error) {
 	if s.err != nil && *s.err != nil {
 		return nil, *s.err
 	}
-	return append([]byte("sig:"), data...), nil
+	digest := sha256.Sum256(data)
+	return digest[:], nil
 }
 
 func newDevice(t *testing.T, signer fakeSigner) domain.Device {
@@ -119,7 +121,8 @@ func TestDeviceSign(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Equal(t, firstSignedData("tx data"), signature.SignedData)
-		assert.Equal(t, []byte("sig:"+firstSignedData("tx data")), signature.Value)
+		digest := sha256.Sum256([]byte(firstSignedData("tx data")))
+		assert.Equal(t, digest[:], signature.Value)
 	})
 
 	t.Run("each signature chains to the previous one and increments the counter", func(t *testing.T) {
@@ -234,6 +237,11 @@ func TestParseDeviceID(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateDeviceID(t *testing.T) {
+	assert.NoError(t, domain.ValidateDeviceID(deviceID))
+	assert.ErrorIs(t, domain.ValidateDeviceID(uuid.Nil), domain.ErrInvalidInput)
 }
 
 func TestParseIdempotencyKey(t *testing.T) {

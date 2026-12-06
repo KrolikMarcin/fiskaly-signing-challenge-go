@@ -15,9 +15,10 @@ import (
 // InMemoryDeviceRepository stores devices and their signatures in memory.
 // Signing with one device runs one request at a time; different devices sign
 // in parallel. Reads do not wait for signing: they return the device as of
-// its last committed signature.
+// its last committed signature. Create it with NewInMemoryDeviceRepository;
+// the zero value is not usable.
 type InMemoryDeviceRepository struct {
-	mu      sync.Mutex // guards the map, not the devices in it
+	mu      sync.RWMutex // guards the map, not the devices in it; only Create writes it
 	devices map[uuid.UUID]*deviceEntry
 }
 
@@ -44,6 +45,8 @@ type keyedSignature struct {
 	requestFingerprint string
 }
 
+// The assignment fails to compile if InMemoryDeviceRepository stops
+// implementing domain.DeviceRepository.
 var _ domain.DeviceRepository = (*InMemoryDeviceRepository)(nil)
 
 // NewInMemoryDeviceRepository creates an empty repository.
@@ -86,12 +89,12 @@ func (r *InMemoryDeviceRepository) Get(_ context.Context, id uuid.UUID) (domain.
 // List returns read-only views of all devices as of their last committed
 // signatures, ordered by ID. It does not wait for signing.
 func (r *InMemoryDeviceRepository) List(_ context.Context) ([]domain.DeviceInfo, error) {
-	r.mu.Lock()
+	r.mu.RLock()
 	devices := make([]domain.DeviceInfo, 0, len(r.devices))
 	for _, entry := range r.devices {
 		devices = append(devices, *entry.info.Load())
 	}
-	r.mu.Unlock()
+	r.mu.RUnlock()
 
 	slices.SortFunc(devices, func(a, b domain.DeviceInfo) int {
 		return bytes.Compare(a.ID[:], b.ID[:])
@@ -153,8 +156,8 @@ func (r *InMemoryDeviceRepository) Sign(
 // lookup returns the entry for id, or domain.ErrDeviceNotFound. Entries are
 // never removed, so the entry stays valid after the map lock is released.
 func (r *InMemoryDeviceRepository) lookup(id uuid.UUID) (*deviceEntry, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 
 	entry, ok := r.devices[id]
 	if !ok {

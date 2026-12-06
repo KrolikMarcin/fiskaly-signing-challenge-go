@@ -2,6 +2,7 @@ package api
 
 import "net/http"
 
+// healthResponse is the JSON response of GET /api/v0/health.
 type healthResponse struct {
 	Status  string `json:"status"`
 	Version string `json:"version"`

@@ -81,7 +81,7 @@ The variants only change waiting; none of them changes correctness. Signing take
 
 ## Decision
 
-Option A, with a one-slot semaphore per device for writers and an atomic snapshot for readers. The in-memory repository has a mutex that guards only the device map, and an entry `{lock chan struct{}; info atomic.Pointer[DeviceInfo]; device Device; signatures …}` per device. `Sign` releases the map lock before taking the device lock, which it waits for in a `select` with `ctx.Done()`, runs `fn` on a copy and, on success, stores the copy, publishes a new `DeviceInfo` snapshot and appends the signature to the log. `Create` publishes the first snapshot. `Get` and `List` load the snapshot without the device lock and return `DeviceInfo`, so a reader never waits for signing, never sees a half-applied update and never gets a device that can sign.
+Option A, with a one-slot semaphore per device for writers and an atomic snapshot for readers. The in-memory repository has a read-write mutex that guards only the device map (lookups and `List` share it; `Create` takes it exclusively), and an entry `{lock chan struct{}; info atomic.Pointer[DeviceInfo]; device Device; signatures …}` per device. `Sign` releases the map lock before taking the device lock, which it waits for in a `select` with `ctx.Done()`, runs `fn` on a copy and, on success, stores the copy, publishes a new `DeviceInfo` snapshot and appends the signature to the log. `Create` publishes the first snapshot. `Get` and `List` load the snapshot without the device lock and return `DeviceInfo`, so a reader never waits for signing, never sees a half-applied update and never gets a device that can sign.
 
 ## Consequences
 

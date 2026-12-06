@@ -71,7 +71,7 @@ The key and the signature are kept in a separate per-device map and dropped afte
 
 ## Decision
 
-Option A. Keys are scoped to the device and are UUIDs other than the nil UUID, compared in parsed form, so case does not matter. The request fingerprint is the SHA-256 of `data_to_be_signed`, computed by the service, so a reused key with different data is rejected and not treated as a replay. A replay returns the same `200` body as the original. Without the header, `Sign` still appends to the log.
+Option A. Keys are scoped to the device and are UUIDs other than the nil UUID, compared in parsed form, so case does not matter. The request fingerprint is the hex-encoded SHA-256 of `data_to_be_signed`, computed by the service, so a reused key with different data is rejected and not treated as a replay. A replay returns the same `200` body as the original. Without the header, `Sign` still appends to the log.
 
 ## Consequences
 

@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,14 +14,17 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/fiskaly/coding-challenges/signing-service-challenge/crypto"
 	"github.com/fiskaly/coding-challenges/signing-service-challenge/domain"
 )
 
 // KeyFactory generates a key pair and returns a signer for it and the
 // PEM-encoded public key.
-type KeyFactory interface {
-	Generate() (signer crypto.Signer, publicKeyPEM []byte, err error)
+type KeyFactory func() (signer domain.Signer, publicKeyPEM []byte, err error)
+
+// Factory turns a key generator that returns a concrete signer type into a
+// KeyFactory. Go does not convert function result types implicitly.
+func Factory[S domain.Signer](generate func() (S, []byte, error)) KeyFactory {
+	return func() (domain.Signer, []byte, error) { return generate() }
 }
 
 // Devices creates signature devices and signs transactions with them.
@@ -54,8 +58,13 @@ func New(repo domain.DeviceRepository, keyFactories map[domain.Algorithm]KeyFact
 // stores a new device. If the device already exists with the same algorithm
 // and label, it returns that device, so a client may retry a create whose
 // response it did not receive; otherwise it returns domain.ErrDeviceExists.
+// Concurrent creates of the same new device each generate a key pair; one is
+// stored and the others are discarded.
 func (s *Devices) CreateDevice(ctx context.Context, id uuid.UUID, algorithm domain.Algorithm, label string) (domain.DeviceInfo, error) {
 	// Validate before the expensive key generation.
+	if err := domain.ValidateDeviceID(id); err != nil {
+		return domain.DeviceInfo{}, err
+	}
 	if err := domain.ValidateLabel(label); err != nil {
 		return domain.DeviceInfo{}, err
 	}
@@ -75,14 +84,16 @@ func (s *Devices) CreateDevice(ctx context.Context, id uuid.UUID, algorithm doma
 
 	signer, publicKeyPEM, err := s.generateKey(ctx, factory)
 	if err != nil {
-		return domain.DeviceInfo{}, err
+		return domain.DeviceInfo{}, fmt.Errorf("create device %s: %w", id, err)
 	}
 
 	device, err := domain.NewDevice(id, algorithm, label, signer, publicKeyPEM)
 	if err != nil {
 		return domain.DeviceInfo{}, err
 	}
-	err = s.repo.Create(ctx, device)
+	// Store the device even if ctx ended during key generation: the key is
+	// already paid for, and a retry then finds the device.
+	err = s.repo.Create(context.WithoutCancel(ctx), device)
 	if errors.Is(err, domain.ErrDeviceExists) {
 		// A concurrent request created the device first.
 		existing, err = s.repo.Get(ctx, id)
@@ -106,9 +117,9 @@ func sameDevice(existing domain.DeviceInfo, algorithm domain.Algorithm, label st
 	return existing, nil
 }
 
-// generateKey runs factory.Generate once a key generation slot is free. If
+// generateKey runs factory once a key generation slot is free. If
 // ctx is done first, it returns ctx.Err() without generating a key.
-func (s *Devices) generateKey(ctx context.Context, factory KeyFactory) (crypto.Signer, []byte, error) {
+func (s *Devices) generateKey(ctx context.Context, factory KeyFactory) (domain.Signer, []byte, error) {
 	select {
 	case s.keyGeneration <- struct{}{}:
 	case <-ctx.Done():
@@ -120,7 +131,7 @@ func (s *Devices) generateKey(ctx context.Context, factory KeyFactory) (crypto.S
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	signer, publicKeyPEM, err := factory.Generate()
+	signer, publicKeyPEM, err := factory()
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate key pair: %w", err)
 	}
@@ -174,8 +185,8 @@ func (s *Devices) SignTransaction(ctx context.Context, deviceID uuid.UUID, data 
 }
 
 // requestFingerprint identifies a signing request, so a retry can be told
-// apart from a reused idempotency key.
+// apart from a reused idempotency key. It is the hex-encoded SHA-256 of data.
 func requestFingerprint(data string) string {
 	sum := sha256.Sum256([]byte(data))
-	return string(sum[:])
+	return hex.EncodeToString(sum[:])
 }

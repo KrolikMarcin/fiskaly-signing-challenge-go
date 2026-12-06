@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"sync"
+	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -37,6 +39,20 @@ func (s *stubDevices) ListDevices(context.Context) ([]domain.DeviceInfo, error) 
 
 func (s *stubDevices) SignTransaction(context.Context, uuid.UUID, string, uuid.UUID) (domain.Signature, error) {
 	return domain.Signature{}, s.err
+}
+
+// receive returns the next value from ch, or fails the test if none arrives
+// within five seconds.
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a value")
+		var zero T
+		return zero
+	}
 }
 
 // syncBuffer is a bytes.Buffer that a handler goroutine can write to while a

@@ -1,27 +1,22 @@
 package api
 
 import (
-	"bytes"
-	"context"
 	"encoding/base64"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/fiskaly/coding-challenges/signing-service-challenge/domain"
 )
 
+// createDeviceRequest is the JSON body of POST /api/v0/devices.
 type createDeviceRequest struct {
 	ID        string `json:"id"`
 	Algorithm string `json:"algorithm"`
 	Label     string `json:"label"`
 }
 
+// deviceResponse is the JSON representation of a device in responses.
 type deviceResponse struct {
 	ID               string `json:"id"`
 	Algorithm        string `json:"algorithm"`
@@ -30,10 +25,13 @@ type deviceResponse struct {
 	PublicKey        string `json:"public_key"`
 }
 
+// signTransactionRequest is the JSON body of
+// POST /api/v0/devices/{id}/signatures.
 type signTransactionRequest struct {
 	DataToBeSigned string `json:"data_to_be_signed"`
 }
 
+// signatureResponse is the JSON response to a signed transaction.
 type signatureResponse struct {
 	Signature  string `json:"signature"`
 	SignedData string `json:"signed_data"`
@@ -98,12 +96,8 @@ func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 // with an Idempotency-Key header (a UUID) that repeats an earlier key for the
 // device gets the earlier signature.
 func (s *Server) signTransaction(w http.ResponseWriter, r *http.Request) {
-	var request signTransactionRequest
-	if err := s.decodeJSON(w, r, &request); err != nil {
-		s.writeError(w, r, err)
-		return
-	}
-
+	// Validate the path and header first, so a failed body read logs only a
+	// valid path.
 	id, err := domain.ParseDeviceID(r.PathValue("id"))
 	if err != nil {
 		s.writeError(w, r, err)
@@ -111,6 +105,12 @@ func (s *Server) signTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 	idempotencyKey, err := parseIdempotencyKey(r)
 	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+
+	var request signTransactionRequest
+	if err := s.decodeJSON(w, r, &request); err != nil {
 		s.writeError(w, r, err)
 		return
 	}
@@ -137,6 +137,7 @@ func parseIdempotencyKey(r *http.Request) (uuid.UUID, error) {
 	return domain.ParseIdempotencyKey(header)
 }
 
+// toDeviceResponse converts a device to its JSON representation.
 func toDeviceResponse(device domain.DeviceInfo) deviceResponse {
 	return deviceResponse{
 		ID:               device.ID.String(),
@@ -144,95 +145,5 @@ func toDeviceResponse(device domain.DeviceInfo) deviceResponse {
 		Label:            device.Label,
 		SignatureCounter: device.SignatureCounter,
 		PublicKey:        device.PublicKeyPEM,
-	}
-}
-
-// decodeJSON reads the request body, up to Config.MaxRequestBodyBytes, and decodes a
-// single JSON object into dst. Unknown fields and trailing data are rejected.
-func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	// Read the whole body first: json.Decoder does not always expose
-	// *http.MaxBytesError.
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.config.MaxRequestBodyBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			return err
-		}
-		return fmt.Errorf("%w: could not read request body", domain.ErrInvalidInput)
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(dst); err != nil {
-		return fmt.Errorf("%w: %s", domain.ErrInvalidInput, describeDecodeError(err))
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("%w: request body must contain a single JSON object", domain.ErrInvalidInput)
-	}
-	return nil
-}
-
-// describeDecodeError turns a JSON decoding error into a message for the
-// client, without Go type names.
-func describeDecodeError(err error) string {
-	var syntaxErr *json.SyntaxError
-	var typeErr *json.UnmarshalTypeError
-
-	switch {
-	case errors.Is(err, io.EOF):
-		return "request body must not be empty"
-	case errors.Is(err, io.ErrUnexpectedEOF):
-		return "malformed JSON: unexpected end of input"
-	case errors.As(err, &syntaxErr):
-		return fmt.Sprintf("malformed JSON at offset %d", syntaxErr.Offset)
-	case errors.As(err, &typeErr) && typeErr.Field != "":
-		return fmt.Sprintf("field %q has the wrong type", typeErr.Field)
-	case errors.As(err, &typeErr):
-		return "request body must be a JSON object"
-	case strings.HasPrefix(err.Error(), "json: unknown field "):
-		// encoding/json has no typed error for unknown fields.
-		return "request body contains an unknown field"
-	default:
-		return "malformed request body"
-	}
-}
-
-// writeError writes the HTTP status and message for err. Client errors get
-// their own message; other errors get a generic message and are logged.
-func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
-	var tooLarge *http.MaxBytesError
-
-	switch {
-	case errors.As(err, &tooLarge):
-		writeErrorResponse(w, http.StatusRequestEntityTooLarge, []string{
-			fmt.Sprintf("request body must not exceed %d bytes", tooLarge.Limit),
-		})
-	case errors.Is(err, domain.ErrInvalidInput), errors.Is(err, domain.ErrUnsupportedAlgorithm):
-		writeErrorResponse(w, http.StatusBadRequest, []string{err.Error()})
-	case errors.Is(err, domain.ErrDeviceNotFound):
-		writeErrorResponse(w, http.StatusNotFound, []string{domain.ErrDeviceNotFound.Error()})
-	case errors.Is(err, domain.ErrDeviceExists):
-		writeErrorResponse(w, http.StatusConflict, []string{domain.ErrDeviceExists.Error()})
-	case errors.Is(err, domain.ErrIdempotencyKeyReused):
-		writeErrorResponse(w, http.StatusUnprocessableEntity, []string{domain.ErrIdempotencyKeyReused.Error()})
-	case errors.Is(err, context.Canceled):
-		s.logger.InfoContext(r.Context(), "request cancelled",
-			"method", r.Method, "path", r.URL.Path, "error", err)
-		writeErrorResponse(w, http.StatusServiceUnavailable, []string{
-			http.StatusText(http.StatusServiceUnavailable),
-		})
-	case errors.Is(err, context.DeadlineExceeded):
-		s.logger.WarnContext(r.Context(), "request timed out",
-			"method", r.Method, "path", r.URL.Path, "error", err)
-		writeErrorResponse(w, http.StatusServiceUnavailable, []string{
-			http.StatusText(http.StatusServiceUnavailable),
-		})
-	default:
-		s.logger.ErrorContext(r.Context(), "request failed",
-			"method", r.Method, "path", r.URL.Path, "error", err)
-		writeErrorResponse(w, http.StatusInternalServerError, []string{
-			http.StatusText(http.StatusInternalServerError),
-		})
 	}
 }
