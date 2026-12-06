@@ -9,7 +9,10 @@ Requires Go 1.22 or newer.
 ```bash
 go run .                 # serves on :8080
 go test -race ./...      # full test suite under the race detector
+golangci-lint run ./...  # linters, configured in .golangci.yml
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) builds, vets and runs the tests under the race detector on Go 1.22, and runs golangci-lint, on every push to `main` and every pull request.
 
 Example session:
 
@@ -85,12 +88,13 @@ The four decisions that shape the design (layers, per-device atomicity, algorith
 - **Abuse protection.** There is no authentication, quota or rate limiting. Key generation, which costs noticeable CPU for RSA, runs at most once per CPU at a time by default; further creates wait for a slot until their request times out.
 - **RSA-PSS.** With 2048-bit keys, RSA-PSS with a hash-length salt fits; PKCS#1 v1.5 is kept for now.
 - **Pagination.** `GET /api/v0/devices` returns all devices, so its memory grows with their number, and it holds the device map's read lock while it copies them, which delays a waiting create and the lookups queued behind it. A keyset page (`?limit=&after=<id>`) would bound both.
+- **Packaging.** There is no container image: the service needs only Go to run, and with in-memory storage a container would lose its data on every restart. Once the repository moves to Postgres, a multi-stage Dockerfile (distroless base, non-root user) and a `docker-compose.yml` running the service with the database would be added.
 
 ### AI tools used
 
 - **Claude Code (Claude Opus 5.5)** was used for:
   - **Design:** discussing each decision and its alternatives before writing code, and drafting the ADRs in `docs/adr/`.
-  - **Implementation:** writing the code and tests in each layer.
+  - **Implementation:** writing the code and tests in each layer, and the CI workflow.
   - **Review:** reviewing the code for correctness, concurrency and clarity, and fixing what the reviews found.
   - **Documentation:** writing this README and the code comments.
 

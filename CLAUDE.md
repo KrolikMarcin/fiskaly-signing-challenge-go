@@ -13,6 +13,8 @@ golangci-lint run ./...  # v2, config in .golangci.yml; must report 0 issues
 golangci-lint run --fix ./... && golangci-lint fmt ./...   # auto-fix (wsl_v5 blank lines, gofumpt, goimports)
 ```
 
+CI (`.github/workflows/ci.yml`) runs build, vet and `go test -race` on the Go version in `go.mod`, and golangci-lint pinned to the local version (v2.15.0); keep the pin in step when upgrading the linter.
+
 Go 1.22+ (needed for `ServeMux` method and `{id}` patterns), module `github.com/fiskaly/coding-challenges/signing-service-challenge`. Dependencies: `github.com/google/uuid` and, for tests, `github.com/stretchr/testify` (`require` for preconditions, `assert` for checks). No router library.
 
 ## Design decisions
